@@ -1,0 +1,281 @@
+body {
+  background: var(--surface);
+  user-select: none;
+  display: flex;
+  flex-direction: column;
+}
+
+#stage {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+#stage > * {
+  border: 0;
+  flex: 1 1 0;
+  height: 100%;
+  min-width: 0;
+}
+
+#canvas-box {
+  overflow: hidden;
+  position: relative;
+}
+
+canvas {
+  display: block;
+  height: 100%;
+  inset: 0;
+  outline: 0;
+  position: absolute;
+  width: 100%;
+}
+
+#preview {
+  background: #fff;
+}
+
+#stage.split #preview {
+  border-left: 1px solid var(--border);
+}
+
+#stage.edit #preview,
+#stage.preview #canvas-box {
+  display: none;
+}
+
+#status {
+  background: var(--surface);
+  color: var(--text-3);
+  display: grid;
+  inset: 0;
+  padding: 24px;
+  place-content: center;
+  position: absolute;
+  text-align: center;
+}
+
+#status.error {
+  color: var(--danger);
+}
+
+#bar {
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex: none;
+  gap: 2px;
+  height: 44px;
+  overflow-x: auto;
+  padding: 0 10px;
+  scrollbar-width: none;
+}
+
+#bar .grow {
+  flex: 1;
+}
+
+.sep {
+  background: var(--border-strong);
+  flex: none;
+  height: 20px;
+  margin: 0 6px;
+  width: 1px;
+}
+
+.flip {
+  transform: scaleX(-1);
+}
+
+.letter {
+  display: grid;
+  font: 700 15px 'Segoe UI', sans-serif;
+  height: 20px;
+  place-items: center;
+  width: 20px;
+}
+
+.letter.italic {
+  font: italic 600 15px Georgia, serif;
+}
+
+.letter.strike {
+  font-weight: 600;
+  text-decoration: line-through;
+}
+
+.word {
+  align-items: center;
+  border-radius: 6px;
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+.word:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.word .i {
+  color: var(--text-2);
+  height: 16px;
+  width: 16px;
+}
+
+.segments {
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: inline-flex;
+  flex: none;
+  margin-right: 6px;
+  padding: 2px;
+}
+
+.segments button {
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  height: 26px;
+  padding: 0 12px;
+}
+
+.segments button[aria-pressed='true'] {
+  background: var(--surface);
+  box-shadow: 0 1px 2px #0000001f;
+  color: var(--text);
+}
+
+#facts {
+  align-items: center;
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  display: flex;
+  flex: none;
+  font-size: 12px;
+  gap: 14px;
+  height: 26px;
+  padding: 0 14px;
+}
+
+.float {
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  display: flex;
+  gap: 1px;
+  padding: 3px;
+  position: absolute;
+  z-index: 5;
+}
+
+.float.tall {
+  flex-direction: column;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.float.tall .sep {
+  height: 1px;
+  margin: 3px 0;
+  width: 20px;
+}
+
+.float.zoom {
+  bottom: 14px;
+  left: 14px;
+}
+
+.float.zoom .quiet {
+  min-width: 40px;
+  text-align: center;
+}
+
+.swatch {
+  border: 1px solid #00000033;
+  border-radius: 50%;
+  height: 18px;
+  width: 18px;
+}
+
+.colors {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: repeat(5, 28px);
+  padding: 4px;
+}
+
+.menu .colors button {
+  border-radius: 6px;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  width: 28px;
+}
+
+.menu .colors button[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.menu .colors input {
+  background: none;
+  border: 0;
+  height: 28px;
+  padding: 2px;
+  width: 28px;
+}
+
+.prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  width: 300px;
+}
+
+.prompt .button {
+  align-self: flex-end;
+}
+
+.menu .prompt .button {
+  justify-content: center;
+  width: auto;
+}
+
+.menu .prompt .button.primary:hover {
+  background: var(--accent);
+}
+
+#finder {
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  display: grid;
+  flex: none;
+  gap: 4px;
+  grid-template-columns: 200px auto auto auto;
+  height: auto;
+  padding: 8px;
+  position: absolute;
+  right: 16px;
+  top: 12px;
+  z-index: 6;
+}
+
+#finder .button {
+  padding: 0 10px;
+}
+
+#finder .wide {
+  grid-column: span 2;
+}

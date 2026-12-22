@@ -1,0 +1,990 @@
+From c537fead2ebe441eae5b0c3d3de018f94d63fb6d Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 19:11:58 +0900
+Subject: [PATCH] feat(crypto): read legacy HWP5 EncryptVersion 0 DES streams
+
+---
+ crates/rhwp-password-crypto/src/lib.rs | 151 +++++++++++++++
+ src/cli/metadata/help/mod.rs           |   2 +-
+ src/cli/metadata/help/public.rs        |   2 +-
+ src/cli/queries/diagnostics.rs         |   7 +-
+ src/document_core/commands/document.rs |   3 +-
+ src/parser/crypto.rs                   | 100 +++++++++-
+ src/parser/mod.rs                      | 243 ++++++++++++++++++++++---
+ src/wasm_api.rs                        |   3 +-
+ 8 files changed, 471 insertions(+), 40 deletions(-)
+
+diff --git a/crates/rhwp-password-crypto/src/lib.rs b/crates/rhwp-password-crypto/src/lib.rs
+index 24dd9212c20..4e9dc7dc9c0 100644
+--- a/crates/rhwp-password-crypto/src/lib.rs
++++ b/crates/rhwp-password-crypto/src/lib.rs
+@@ -31,9 +31,25 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
+ 
+ /// 한글 7.0 이후 HWP5 비밀번호 보호의 FileHeader EncryptVersion 값.
+ pub const HWP5_ENCRYPT_VERSION: u32 = 4;
++/// 구형 한글 HWP5 비밀번호 보호(DES-ECB)의 FileHeader EncryptVersion 값.
++///
++/// 저장에는 쓰지 않고 읽기만 지원한다.
++pub const HWP5_LEGACY_DES_ENCRYPT_VERSION: u32 = 0;
++/// HWP5 비밀번호 보호로 지원하는 FileHeader EncryptVersion 요약.
++pub const SUPPORTED_HWP5_ENCRYPT_VERSIONS: &str = "0, 4";
+ /// HWP3 비밀번호 암호 payload의 압축 해제 상한.
+ pub const MAX_HWP3_PASSWORD_DECOMPRESSED_BYTES: usize = 512 * 1024 * 1024;
+ 
++/// FileHeader의 EncryptVersion이 지원하는 HWP5 비밀번호 방식인지 확인한다.
++pub fn is_supported_hwp5_encrypt_version(version: u32) -> bool {
++    matches!(
++        version,
++        HWP5_LEGACY_DES_ENCRYPT_VERSION | HWP5_ENCRYPT_VERSION
++    )
++}
++
++const HWP5_FOOTER_MARKER: [u8; 4] = [0x38, 0xa4, 0xce, 0x59];
++
+ const HWP3_MAGIC: &[u8; 30] = b"HWP Document File V3.00 \x1a\x01\x02\x03\x04\x05";
+ const HWP3_DOCUMENT_INFO_OFFSET: usize = 30;
+ const HWP3_FIXED_HEADER_BYTES: usize = HWP3_DOCUMENT_INFO_OFFSET + 128 + 1008;
+@@ -163,6 +179,59 @@ pub fn decrypt_hwp5_stream(ciphertext: &[u8], password: &[u8]) -> Vec<u8> {
+     hwp5_transform(ciphertext, password, false)
+ }
+ 
++/// HWP5 EncryptVersion 0 stream의 선택적 footer 검증 결과.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Hwp5FooterIntegrity {
++    /// footer가 있고 CRC32가 복호화 결과와 일치한다.
++    Verified,
++    /// footer가 없다. 일부 작성기와 옛 견본은 footer를 생략한다.
++    Absent,
++    /// footer가 있지만 CRC32가 다르다. 잘못된 비밀번호와 손상 모두 같은 결과라
++    /// 호출자는 이를 비밀번호 오류로 단정하지 않는다.
++    Mismatch,
++}
++
++/// HWP5 EncryptVersion 0(DES-ECB) stream을 복호화한다.
++///
++/// 선택적 8바이트 footer(`38 a4 ce 59` + 평문 CRC32)는 암호문이 아니므로 떼고
++/// 복호화한다. 압축 스트림 뒤의 compact trailer와 8바이트 정렬 0 패딩은 복호화
++/// 결과에 남지만 raw-DEFLATE 해제기는 스트림 끝에서 멈춰 무시한다.
++pub fn decrypt_hwp5_stream_v0(
++    ciphertext: &[u8],
++    password: &[u8],
++) -> Result<(Vec<u8>, Hwp5FooterIntegrity), PasswordCryptoError> {
++    let key = derive_hwp5_legacy_des_key(password)?;
++    let has_footer = ciphertext.len() >= 8
++        && (ciphertext.len() - 8) > 0
++        && ciphertext[ciphertext.len() - 8..ciphertext.len() - 4] == HWP5_FOOTER_MARKER
++        && (ciphertext.len() - 8).is_multiple_of(8);
++    let payload_len = if has_footer {
++        ciphertext.len() - 8
++    } else {
++        ciphertext.len()
++    };
++    if payload_len == 0 || !payload_len.is_multiple_of(8) {
++        return Err(PasswordCryptoError::WrongPasswordOrCorruptPayload);
++    }
++    let mut payload = ciphertext[..payload_len].to_vec();
++    hwp3_des_ecb(&mut payload, &key, false);
++    let integrity = if has_footer {
++        let expected = u32::from_le_bytes(
++            ciphertext[payload_len + 4..payload_len + 8]
++                .try_into()
++                .expect("footer has a four-byte checksum"),
++        );
++        if crc32fast::hash(&payload) == expected {
++            Hwp5FooterIntegrity::Verified
++        } else {
++            Hwp5FooterIntegrity::Mismatch
++        }
++    } else {
++        Hwp5FooterIntegrity::Absent
++    };
++    Ok((payload, integrity))
++}
++
+ /// HWP5 EncryptVersion 4 stream을 암호화한다.
+ pub fn encrypt_hwp5_stream(plaintext: &[u8], password: &[u8]) -> Vec<u8> {
+     hwp5_transform(plaintext, password, true)
+@@ -259,6 +328,15 @@ pub fn is_hwp3_password_protected(input: &[u8]) -> Result<bool, PasswordCryptoEr
+     Ok(hwp3_read_u16(input, HWP3_PASSWORD_FLAG_OFFSET)? != 0)
+ }
+ 
++/// HWP5 EncryptVersion 0의 UTF-8 비밀번호 바이트→DES 키 유도.
++///
++/// HWP3와 같은 UTF-16LE 기반 유도식을 쓰되, parser가 넘기는 비밀번호는 UTF-8 바이트다.
++pub fn derive_hwp5_legacy_des_key(password: &[u8]) -> Result<[u8; 8], PasswordCryptoError> {
++    let password = std::str::from_utf8(password)
++        .map_err(|_| PasswordCryptoError::WrongPasswordOrCorruptPayload)?;
++    Ok(derive_hwp3_legacy_des_key(password))
++}
++
+ /// HWP3의 UTF-16LE 비밀번호→DES 키 유도를 재현한다.
+ pub fn derive_hwp3_legacy_des_key(password: &str) -> [u8; 8] {
+     let mut rolling = [0_u8; 7];
+@@ -1069,4 +1147,77 @@ mod tests {
+             ]
+         );
+     }
++
++    #[test]
++    fn hwp5_legacy_des_key_matches_external_vectors() {
++        assert_eq!(
++            derive_hwp5_legacy_des_key(b"12345").unwrap(),
++            [0xc4, 0x34, 0xb2, 0x00, 0x06, 0x30, 0x00, 0xd0]
++        );
++        assert_eq!(
++            derive_hwp5_legacy_des_key(b"helloworld").unwrap(),
++            [0xa6, 0xde, 0x7c, 0x7a, 0xda, 0x5c, 0xf6, 0x62]
++        );
++        assert_eq!(derive_hwp5_legacy_des_key(b"").unwrap(), [0; 8]);
++    }
++
++    fn encrypt_v0_for_test(payload: &[u8], password: &[u8], footer_crc: bool) -> Vec<u8> {
++        let key = derive_hwp5_legacy_des_key(password).unwrap();
++        let mut payload = payload.to_vec();
++        payload.resize(payload.len().div_ceil(8) * 8, 0);
++        let checksum = crc32fast::hash(&payload);
++        hwp3_des_ecb(&mut payload, &key, true);
++        if footer_crc {
++            payload.extend_from_slice(&HWP5_FOOTER_MARKER);
++            payload.extend_from_slice(&checksum.to_le_bytes());
++        }
++        payload
++    }
++
++    #[test]
++    fn hwp5_legacy_des_stream_roundtrips_with_and_without_footer() {
++        let plain = b"legacy DES stream payload";
++        for footer in [true, false] {
++            let ciphertext = encrypt_v0_for_test(plain, b"12345", footer);
++            let (decrypted, integrity) = decrypt_hwp5_stream_v0(&ciphertext, b"12345").unwrap();
++            assert_eq!(&decrypted[..plain.len()], plain);
++            assert!(decrypted[plain.len()..].iter().all(|byte| *byte == 0));
++            assert_eq!(
++                integrity,
++                if footer {
++                    Hwp5FooterIntegrity::Verified
++                } else {
++                    Hwp5FooterIntegrity::Absent
++                }
++            );
++        }
++    }
++
++    #[test]
++    fn hwp5_legacy_des_stream_reports_footer_mismatch_without_failing() {
++        let mut ciphertext = encrypt_v0_for_test(b"legacy payload", b"12345", true);
++        let last = ciphertext.len() - 1;
++        ciphertext[last] ^= 0xff;
++        let (decrypted, integrity) = decrypt_hwp5_stream_v0(&ciphertext, b"12345").unwrap();
++        assert!(decrypted.starts_with(b"legacy payload"));
++        assert_eq!(integrity, Hwp5FooterIntegrity::Mismatch);
++    }
++
++    #[test]
++    fn hwp5_legacy_des_stream_rejects_truncated_ciphertext() {
++        let mut ciphertext = encrypt_v0_for_test(b"legacy payload", b"12345", true);
++        ciphertext.pop();
++        assert!(matches!(
++            decrypt_hwp5_stream_v0(&ciphertext, b"12345"),
++            Err(PasswordCryptoError::WrongPasswordOrCorruptPayload)
++        ));
++    }
++
++    #[test]
++    fn hwp5_supported_encrypt_versions_include_legacy_des_and_aes() {
++        assert!(is_supported_hwp5_encrypt_version(0));
++        assert!(is_supported_hwp5_encrypt_version(4));
++        assert!(!is_supported_hwp5_encrypt_version(3));
++        assert_eq!(SUPPORTED_HWP5_ENCRYPT_VERSIONS, "0, 4");
++    }
+ }
+diff --git a/src/cli/metadata/help/mod.rs b/src/cli/metadata/help/mod.rs
+index faf102a758d..62c7ca83493 100644
+--- a/src/cli/metadata/help/mod.rs
++++ b/src/cli/metadata/help/mod.rs
+@@ -16,7 +16,7 @@ pub(crate) fn print_help() {
+     println!("       rhwp <명령> [<하위명령>] --help    해당 명령의 상세 안내");
+     println!();
+     println!("전역 옵션 (일반 HWP5 열기·내보내기·변환 명령):");
+-    println!("      --password <pw>         EncryptVersion 4 암호 문서 열기");
++    println!("      --password <pw>         EncryptVersion 4·0 암호 문서 열기");
+     println!("      --password-stdin        표준 입력 첫 줄에서 비밀번호 읽기 (권장)");
+     println!("                              --password 값은 프로세스 목록에 노출될 수 있음");
+     println!();
+diff --git a/src/cli/metadata/help/public.rs b/src/cli/metadata/help/public.rs
+index b4b4e555c94..41bd352056c 100644
+--- a/src/cli/metadata/help/public.rs
++++ b/src/cli/metadata/help/public.rs
+@@ -9,7 +9,7 @@ pub(super) fn print() {
+     );
+     println!();
+     println!("전역 옵션 (일반 HWP5 열기·내보내기·변환 명령):");
+-    println!("      --password <pw>         EncryptVersion 4 암호 문서 열기");
++    println!("      --password <pw>         EncryptVersion 4·0 암호 문서 열기");
+     println!("      --password-stdin        표준 입력 첫 줄에서 비밀번호 읽기 (권장)");
+     println!("                              --password 값은 프로세스 목록에 노출될 수 있음");
+     println!();
+diff --git a/src/cli/queries/diagnostics.rs b/src/cli/queries/diagnostics.rs
+index 5a1f3e0f56d..59786c6ec07 100644
+--- a/src/cli/queries/diagnostics.rs
++++ b/src/cli/queries/diagnostics.rs
+@@ -987,12 +987,12 @@ pub(crate) fn dump_raw_records(args: &[String]) -> i32 {
+     let compressed = file_header.flags.compressed;
+     let encrypted = file_header.flags.encrypted;
+     if encrypted
+-        && file_header.encrypt_version != rhwp::parser::crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION
++        && !rhwp::parser::crypto::is_supported_hwp5_encrypt_version(file_header.encrypt_version)
+     {
+         eprintln!(
+             "오류: 지원하지 않는 암호화 방식 - EncryptVersion {} (지원: {})",
+             file_header.encrypt_version,
+-            rhwp::parser::crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION
++            rhwp::password_crypto::SUPPORTED_HWP5_ENCRYPT_VERSIONS
+         );
+         return EXIT_RUNTIME;
+     }
+@@ -1010,11 +1010,12 @@ pub(crate) fn dump_raw_records(args: &[String]) -> i32 {
+                     return EXIT_RUNTIME;
+                 }
+             };
+-        match rhwp::parser::crypto::decrypt_password_protected_limited(
++        match rhwp::parser::crypto::decrypt_password_protected_limited_for_version(
+             &raw,
+             pwd.as_bytes(),
+             compressed,
+             MAX_DUMP_RECORDS_STREAM_OUTPUT_BYTES,
++            file_header.encrypt_version,
+         ) {
+             Ok(d) => d,
+             Err(e) => {
+diff --git a/src/document_core/commands/document.rs b/src/document_core/commands/document.rs
+index dd3e6cc5e96..48f9b972f28 100644
+--- a/src/document_core/commands/document.rs
++++ b/src/document_core/commands/document.rs
+@@ -186,7 +186,8 @@ impl DocumentCore {
+ 
+     /// 비밀번호로 보호된 HWP/HWPX 파일을 비밀번호와 함께 로드한다.
+     ///
+-    /// HWP5 EncryptVersion 4, 압축 HWP3 및 ODF AES-256-CBC HWPX 비밀번호 암호 문서를 연다.
++    /// HWP5 EncryptVersion 4·0(구형 DES, 읽기 전용), 압축 HWP3 및 ODF AES-256-CBC HWPX
++    /// 비밀번호 암호 문서를 연다.
+     /// 비밀번호가 틀리면 `HwpError::InvalidFile`로 래핑된 암호 불일치/손상 오류가
+     /// 반환된다. 암호화되지 않은 HWPX는 기존 파서 경로로 열린다.
+     pub fn from_bytes_with_password(
+diff --git a/src/parser/crypto.rs b/src/parser/crypto.rs
+index b977d2143b0..4dcc2c5cfec 100644
+--- a/src/parser/crypto.rs
++++ b/src/parser/crypto.rs
+@@ -10,8 +10,12 @@ use super::cfb_reader::{decompress_stream, decompress_stream_limited, CfbError};
+ use super::record::Record;
+ use super::tags;
+ 
+-/// 현재 지원하는 HWP5 비밀번호 암호화 방식(FileHeader EncryptVersion).
++/// FileHeader의 EncryptVersion이 지원하는 HWP5 비밀번호 방식인지 확인한다.
++pub use crate::password_crypto::is_supported_hwp5_encrypt_version;
++/// 현재 저장에 쓰는 HWP5 비밀번호 암호화 방식(FileHeader EncryptVersion).
+ pub use crate::password_crypto::HWP5_ENCRYPT_VERSION as SUPPORTED_PASSWORD_ENCRYPT_VERSION;
++/// 구형 HWP5 비밀번호 보호(DES-ECB, 읽기 전용)의 EncryptVersion.
++pub use crate::password_crypto::HWP5_LEGACY_DES_ENCRYPT_VERSION;
+ 
+ /// 기존 crypto 호출자가 명시적으로 선택할 수 있도록 남긴 호환 상한값.
+ ///
+@@ -56,7 +60,8 @@ impl std::fmt::Display for CryptoError {
+             }
+             Self::UnsupportedScheme { encrypt_version } => write!(
+                 f,
+-                "지원하지 않는 암호화 방식: EncryptVersion {encrypt_version} (지원: {SUPPORTED_PASSWORD_ENCRYPT_VERSION})"
++                "지원하지 않는 암호화 방식: EncryptVersion {encrypt_version} (지원: {})",
++                crate::password_crypto::SUPPORTED_HWP5_ENCRYPT_VERSIONS
+             ),
+         }
+     }
+@@ -130,12 +135,50 @@ pub fn decrypt_password_stream(raw: &[u8], password: &[u8]) -> Vec<u8> {
+     crate::password_crypto::decrypt_hwp5_stream(raw, password)
+ }
+ 
++/// FileHeader EncryptVersion에 맞는 raw stream을 복호화한다.
++///
++/// EncryptVersion 0(DES-ECB)은 footer를 뗀 뒤 복호화하고, 결과의 compact
++/// trailer/정렬 패딩은 압축 해제기가 스트림 끝에서 멈추며 무시한다.
++pub fn decrypt_password_stream_for_version(
++    raw: &[u8],
++    password: &[u8],
++    encrypt_version: u32,
++) -> Result<Vec<u8>, CryptoError> {
++    match encrypt_version {
++        crate::password_crypto::HWP5_ENCRYPT_VERSION => {
++            Ok(crate::password_crypto::decrypt_hwp5_stream(raw, password))
++        }
++        crate::password_crypto::HWP5_LEGACY_DES_ENCRYPT_VERSION => {
++            crate::password_crypto::decrypt_hwp5_stream_v0(raw, password)
++                .map(|(plain, _)| plain)
++                .map_err(|_| CryptoError::WrongPassword)
++        }
++        other => Err(CryptoError::UnsupportedScheme {
++            encrypt_version: other,
++        }),
++    }
++}
++
+ pub fn decrypt_password_protected(
+     raw: &[u8],
+     password: &[u8],
+     compressed: bool,
+ ) -> Result<Vec<u8>, CryptoError> {
+-    let decrypted = decrypt_password_stream(raw, password);
++    decrypt_password_protected_for_version(
++        raw,
++        password,
++        compressed,
++        crate::password_crypto::HWP5_ENCRYPT_VERSION,
++    )
++}
++
++pub fn decrypt_password_protected_for_version(
++    raw: &[u8],
++    password: &[u8],
++    compressed: bool,
++    encrypt_version: u32,
++) -> Result<Vec<u8>, CryptoError> {
++    let decrypted = decrypt_password_stream_for_version(raw, password, encrypt_version)?;
+     if compressed {
+         decompress_stream(&decrypted).map_err(|_| CryptoError::WrongPassword)
+     } else {
+@@ -149,7 +192,23 @@ pub fn decrypt_password_protected_limited(
+     compressed: bool,
+     max_bytes: usize,
+ ) -> Result<Vec<u8>, CryptoError> {
+-    let decrypted = decrypt_password_stream(raw, password);
++    decrypt_password_protected_limited_for_version(
++        raw,
++        password,
++        compressed,
++        max_bytes,
++        crate::password_crypto::HWP5_ENCRYPT_VERSION,
++    )
++}
++
++pub fn decrypt_password_protected_limited_for_version(
++    raw: &[u8],
++    password: &[u8],
++    compressed: bool,
++    max_bytes: usize,
++    encrypt_version: u32,
++) -> Result<Vec<u8>, CryptoError> {
++    let decrypted = decrypt_password_stream_for_version(raw, password, encrypt_version)?;
+     if compressed {
+         decompress_stream_limited(&decrypted, max_bytes).map_err(|error| match error {
+             CfbError::LimitExceeded(_) => {
+@@ -169,6 +228,39 @@ pub(super) fn encrypt_password_stream_for_test(raw: &[u8], password: &[u8]) -> V
+     crate::password_crypto::encrypt_hwp5_stream(raw, password)
+ }
+ 
++#[cfg(test)]
++pub(super) fn encrypt_password_stream_v0_for_test(
++    raw: &[u8],
++    password: &[u8],
++    compressed: bool,
++    with_footer: bool,
++) -> Vec<u8> {
++    use aes::cipher::BlockCipherEncrypt;
++    use des::Des;
++
++    let mut payload = raw.to_vec();
++    if compressed {
++        let plain = decompress_stream(raw).expect("v0 test fixture deflate");
++        payload.extend_from_slice(&crc32fast::hash(&plain).to_le_bytes());
++        payload.extend_from_slice(&(plain.len() as u32).to_le_bytes());
++    }
++    payload.resize(payload.len().div_ceil(8) * 8, 0);
++    let checksum = crc32fast::hash(&payload);
++    let key = crate::password_crypto::derive_hwp5_legacy_des_key(password)
++        .expect("v0 test password is UTF-8");
++    let cipher = Des::new_from_slice(&key).expect("DES key size");
++    for chunk in payload.chunks_exact_mut(8) {
++        let block: &mut [u8; 8] = chunk.try_into().expect("DES block size");
++        let block: &mut Block<Des> = block.into();
++        cipher.encrypt_block(block);
++    }
++    if with_footer {
++        payload.extend_from_slice(&[0x38, 0xa4, 0xce, 0x59]);
++        payload.extend_from_slice(&checksum.to_le_bytes());
++    }
++    payload
++}
++
+ /// 배포용 ViewText section을 복호화한다.
+ pub fn decrypt_viewtext_section(
+     section_data: &[u8],
+diff --git a/src/parser/mod.rs b/src/parser/mod.rs
+index de8faea4585..4d887c0340a 100644
+--- a/src/parser/mod.rs
++++ b/src/parser/mod.rs
+@@ -338,7 +338,8 @@ pub fn parse_hwp(data: &[u8]) -> Result<Document, ParseError> {
+ 
+ /// 비밀번호로 보호된 HWP 파일을 비밀번호와 함께 파싱한다.
+ ///
+-/// `encrypted` 플래그와 EncryptVersion 4가 설정된 문서를 연다. 비밀번호가 틀리면
++/// `encrypted` 플래그와 지원 EncryptVersion(4 = AES-128 CFB1, 0 = 구형 DES-ECB
++/// 읽기 전용)이 설정된 문서를 연다. 비밀번호가 틀리면
+ /// `ParseError::CryptoError(CryptoError::WrongPassword)` 가 반환된다. 비밀번호가
+ /// 필요 없는 일반/배포용 문서에 비밀번호를 전달해도 결과는 동일하다(무시됨).
+ pub fn parse_hwp_with_password(data: &[u8], password: &[u8]) -> Result<Document, ParseError> {
+@@ -347,7 +348,7 @@ pub fn parse_hwp_with_password(data: &[u8], password: &[u8]) -> Result<Document,
+ 
+ fn validate_password_encryption(file_header: &header::FileHeader) -> Result<(), ParseError> {
+     if file_header.flags.encrypted
+-        && file_header.encrypt_version != crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION
++        && !crypto::is_supported_hwp5_encrypt_version(file_header.encrypt_version)
+     {
+         return Err(ParseError::CryptoError(
+             crypto::CryptoError::UnsupportedScheme {
+@@ -434,6 +435,7 @@ fn parse_hwp_with_cfb(
+     validate_password_encryption(&file_header)?;
+ 
+     let encrypted = file_header.flags.encrypted;
++    let encrypt_version = file_header.encrypt_version;
+     // 비밀번호 암호 문서인데 비밀번호가 없으면 열 수 없다.
+     // 비밀번호가 제공되지 않은 경우 기존과 동일하게 EncryptedDocument 에러로
+     // 호출자가 비밀번호 입력을 유도할 수 있게 한다.
+@@ -447,19 +449,21 @@ fn parse_hwp_with_cfb(
+ 
+     // 3. DocInfo 파싱 (비밀번호 암호 문서: raw 읽기 → 복호화)
+     //
+-    // EncryptVersion 4(한글 7.0 이후)만 지원한다. 구버전 1~3을 같은 알고리즘으로
+-    // 해석하면 WrongPassword로 오진하므로 FileHeader 단계에서 명시적으로 거부한다.
++    // EncryptVersion 4(한글 7.0 이후)와 구형 EncryptVersion 0(DES-ECB, 읽기 전용)만
++    // 지원한다. 그 밖의 버전을 같은 알고리즘으로 해석하면 WrongPassword로 오진하므로
++    // FileHeader 단계에서 명시적으로 거부한다.
+     let doc_info_output_limit = decompression_budget.stream_limit();
+     let doc_info_raw_limit = decompression_budget.raw_stream_limit();
+     let doc_info_data = if encrypted {
+         let raw = cfb
+             .read_stream_raw_limited("/DocInfo", doc_info_raw_limit)
+             .map_err(ParseError::CfbError)?;
+-        crypto::decrypt_password_protected_limited(
++        crypto::decrypt_password_protected_limited_for_version(
+             &raw,
+             password.unwrap(),
+             compressed,
+             doc_info_output_limit,
++            encrypt_version,
+         )
+         .map_err(ParseError::CryptoError)?
+     } else {
+@@ -501,6 +505,7 @@ fn parse_hwp_with_cfb(
+         compressed,
+         distribution,
+         encrypted,
++        encrypt_version,
+         password,
+         &mut decompression_budget,
+         &doc_info,
+@@ -516,6 +521,7 @@ fn parse_hwp_with_cfb(
+         &doc_info.bin_data_list,
+         compressed,
+         encrypted,
++        encrypt_version,
+         password,
+     );
+     let extra_streams = collect_extra_streams(
+@@ -523,6 +529,7 @@ fn parse_hwp_with_cfb(
+         &doc_info.bin_data_list,
+         &bin_data_content,
+         encrypted,
++        encrypt_version,
+         password,
+     );
+ 
+@@ -827,13 +834,20 @@ fn decode_viewtext_paragraph_stream(
+     password: &[u8],
+     compressed: bool,
+     output_limit: usize,
++    encrypt_version: u32,
+ ) -> Result<Option<Vec<u8>>, ParseError> {
+     let raw = match raw {
+         Ok(raw) => raw,
+         Err(cfb_reader::CfbError::StreamNotFound(_)) => return Ok(None),
+         Err(error) => return Err(ParseError::CfbError(error)),
+     };
+-    match crypto::decrypt_password_protected_limited(&raw, password, compressed, output_limit) {
++    match crypto::decrypt_password_protected_limited_for_version(
++        &raw,
++        password,
++        compressed,
++        output_limit,
++        encrypt_version,
++    ) {
+         Ok(decoded) => Ok(starts_with_paragraph_header(&decoded).then_some(decoded)),
+         Err(crypto::CryptoError::WrongPassword) => Ok(None),
+         Err(error) => Err(ParseError::CryptoError(error)),
+@@ -858,6 +872,7 @@ fn parse_sections_strict(
+     compressed: bool,
+     distribution: bool,
+     encrypted: bool,
++    encrypt_version: u32,
+     password: Option<&[u8]>,
+     decompression_budget: &mut Hwp5DocumentOpenDecompressionBudget,
+     doc_info: &crate::model::document::DocInfo,
+@@ -880,6 +895,7 @@ fn parse_sections_strict(
+                 password.unwrap(),
+                 compressed,
+                 section_output_limit,
++                encrypt_version,
+             )?;
+             match rendered {
+                 Some(decoded) => decoded,
+@@ -887,11 +903,12 @@ fn parse_sections_strict(
+                     let raw = cfb
+                         .read_body_text_section_raw_limited(i, section_raw_limit)
+                         .map_err(ParseError::CfbError)?;
+-                    crypto::decrypt_password_protected_limited(
++                    crypto::decrypt_password_protected_limited_for_version(
+                         &raw,
+                         password.unwrap(),
+                         compressed,
+                         section_output_limit,
++                        encrypt_version,
+                     )
+                     .map_err(ParseError::CryptoError)?
+                 }
+@@ -961,6 +978,7 @@ fn parse_hwp_with_lenient(
+     validate_password_encryption(&file_header)?;
+ 
+     let encrypted = file_header.flags.encrypted;
++    let encrypt_version = file_header.encrypt_version;
+     if encrypted && password.is_none() {
+         return Err(ParseError::EncryptedDocument);
+     }
+@@ -976,11 +994,12 @@ fn parse_hwp_with_lenient(
+         let raw = lenient
+             .read_stream_raw_limited("DocInfo", doc_info_raw_limit)
+             .map_err(ParseError::CfbError)?;
+-        crypto::decrypt_password_protected_limited(
++        crypto::decrypt_password_protected_limited_for_version(
+             &raw,
+             password.unwrap(),
+             compressed,
+             doc_info_output_limit,
++            encrypt_version,
+         )
+         .map_err(ParseError::CryptoError)?
+     } else {
+@@ -1022,6 +1041,7 @@ fn parse_hwp_with_lenient(
+                 password.unwrap(),
+                 compressed,
+                 section_output_limit,
++                encrypt_version,
+             )?;
+             match rendered {
+                 Some(decoded) => decoded,
+@@ -1029,11 +1049,12 @@ fn parse_hwp_with_lenient(
+                     let raw = lenient
+                         .read_body_text_section_raw_limited(i, section_raw_limit)
+                         .map_err(ParseError::CfbError)?;
+-                    crypto::decrypt_password_protected_limited(
++                    crypto::decrypt_password_protected_limited_for_version(
+                         &raw,
+                         password.unwrap(),
+                         compressed,
+                         section_output_limit,
++                        encrypt_version,
+                     )
+                     .map_err(ParseError::CryptoError)?
+                 }
+@@ -1087,6 +1108,7 @@ fn parse_hwp_with_lenient(
+         &doc_info.bin_data_list,
+         encrypted,
+         compressed,
++        encrypt_version,
+         password,
+     );
+ 
+@@ -1174,8 +1196,9 @@ fn bin_data_stream_is_compressed(
+     compression: crate::model::bin_data::BinDataCompression,
+     document_compressed: bool,
+     encrypted: bool,
++    encrypt_version: u32,
+ ) -> bool {
+-    if encrypted {
++    if encrypted && encrypt_version == crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION {
+         document_compressed
+     } else {
+         bin_data_should_compress(compression, document_compressed)
+@@ -1187,8 +1210,16 @@ fn decode_encrypted_stream_limited(
+     password: &[u8],
+     compressed: bool,
+     max_bytes: usize,
++    encrypt_version: u32,
+ ) -> Option<Vec<u8>> {
+-    crypto::decrypt_password_protected_limited(raw, password, compressed, max_bytes).ok()
++    crypto::decrypt_password_protected_limited_for_version(
++        raw,
++        password,
++        compressed,
++        max_bytes,
++        encrypt_version,
++    )
++    .ok()
+ }
+ 
+ /// LenientCfbReader로 BinData 로드
+@@ -1197,6 +1228,7 @@ fn load_bin_data_content_lenient(
+     bin_data_list: &[crate::model::bin_data::BinData],
+     encrypted: bool,
+     compressed: bool,
++    encrypt_version: u32,
+     password: Option<&[u8]>,
+ ) -> Vec<BinDataContent> {
+     use crate::model::bin_data::BinDataType;
+@@ -1221,17 +1253,18 @@ fn load_bin_data_content_lenient(
+         };
+         let storage_name = format!("BIN{:04X}.{}", bd.storage_id, ext);
+         let stream_compressed =
+-            bin_data_stream_is_compressed(bd.compression, compressed, encrypted);
++            bin_data_stream_is_compressed(bd.compression, compressed, encrypted, encrypt_version);
+ 
+         match lenient.read_stream(&format!("/BinData/{}", storage_name)) {
+             Ok(data) => {
+                 let mut decompressed = if encrypted {
+                     let pwd = password.unwrap();
+-                    match crypto::decrypt_password_protected_limited(
++                    match crypto::decrypt_password_protected_limited_for_version(
+                         &data,
+                         pwd,
+                         stream_compressed,
+                         MAX_PASSWORD_PROTECTED_BIN_DATA_OUTPUT_BYTES,
++                        encrypt_version,
+                     ) {
+                         Ok(d) => d,
+                         Err(e) => {
+@@ -1464,7 +1497,8 @@ pub fn parse_document_with_metadata(data: &[u8]) -> Result<ParsedDocument, Parse
+ 
+ /// 포맷 자동 감지 후 비밀번호와 함께 파싱한다.
+ ///
+-/// HWP5 EncryptVersion 4, 압축 HWP3, ODF AES-256-CBC HWPX 비밀번호 암호 문서를 연다.
++/// HWP5 EncryptVersion 4·0(구형 DES, 읽기 전용), 압축 HWP3, ODF AES-256-CBC HWPX
++/// 비밀번호 암호 문서를 연다.
+ /// 비밀번호가 틀리면 암호 불일치/손상 오류를 반환한다. 암호화되지 않은 HWPX는 기존
+ /// 파서 결과를 그대로 반환한다.
+ pub fn parse_document_with_metadata_password(
+@@ -1605,7 +1639,7 @@ pub fn parse_document(data: &[u8]) -> Result<Document, ParseError> {
+ /// 포맷 자동 감지 후 비밀번호와 함께 공통 IR만 반환한다.
+ ///
+ /// 비암호 문서와 다른 지원 포맷에서는 비밀번호를 무시한다. 암호화된 HWP5의
+-/// EncryptVersion이 4가 아니면 `UnsupportedScheme`을 반환하며, HWP3는 압축
++/// EncryptVersion이 4 또는 0이 아니면 `UnsupportedScheme`을 반환하며, HWP3는 압축
+ /// 암호 본문, HWPX는 ODF AES-256-CBC/PBKDF2 패키지를 지원한다.
+ pub fn parse_document_with_password(data: &[u8], password: &[u8]) -> Result<Document, ParseError> {
+     parse_document_with_metadata_password(data, password).map(|parsed| parsed.document)
+@@ -1788,6 +1822,7 @@ fn collect_extra_streams(
+     bin_data_list: &[crate::model::bin_data::BinData],
+     bin_data_content: &[BinDataContent],
+     encrypted: bool,
++    encrypt_version: u32,
+     password: Option<&[u8]>,
+ ) -> Vec<(String, Vec<u8>)> {
+     let all_streams = cfb.list_streams();
+@@ -1832,7 +1867,12 @@ fn collect_extra_streams(
+         if let Ok(mut data) = cfb.read_stream_raw(path) {
+             if encrypted && (path.starts_with("/Scripts/") || path.starts_with("/BinData/")) {
+                 if let Some(password) = password {
+-                    data = crypto::decrypt_password_stream(&data, password);
++                    data = crypto::decrypt_password_stream_for_version(
++                        &data,
++                        password,
++                        encrypt_version,
++                    )
++                    .unwrap_or(data);
+                 }
+             }
+             extra.push((path.clone(), data));
+@@ -1878,6 +1918,8 @@ struct Hwp5BinResolver {
+     compressed_streams: std::collections::HashMap<String, bool>,
+     /// 비밀번호 암호 문서 여부 (FileHeader encrypted 플래그)
+     encrypted: bool,
++    /// FileHeader EncryptVersion (0 = DES-ECB, 4 = AES-128 CFB1)
++    encrypt_version: u32,
+     /// 비밀번호 바이트. 지연 로딩이 파싱 이후 렌더 시점에 스트림을 읽으므로
+     /// 리졸버가 바이트를 소유해야 한다.
+     password: Option<Vec<u8>>,
+@@ -1900,11 +1942,12 @@ impl Hwp5BinResolver {
+         if self.encrypted {
+             let pwd = self.password.as_deref().unwrap_or(&[]);
+             let compressed = self.compressed_streams.get(key).copied().unwrap_or(false);
+-            crypto::decrypt_password_protected_limited(
++            crypto::decrypt_password_protected_limited_for_version(
+                 raw,
+                 pwd,
+                 compressed,
+                 MAX_PASSWORD_PROTECTED_BIN_DATA_OUTPUT_BYTES,
++                self.encrypt_version,
+             )
+             .ok()
+         } else {
+@@ -1980,7 +2023,13 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
+         let mut bytes = if self.encrypted {
+             let password = self.password.as_deref().unwrap_or(&[]);
+             let compressed = self.compressed_streams.get(key).copied().unwrap_or(false);
+-            decode_encrypted_stream_limited(&raw, password, compressed, max_bytes)?
++            decode_encrypted_stream_limited(
++                &raw,
++                password,
++                compressed,
++                max_bytes,
++                self.encrypt_version,
++            )?
+         } else {
+             match cfb_reader::decompress_stream_limited(&raw, max_bytes) {
+                 Ok(data) => data,
+@@ -1999,8 +2048,9 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
+ 
+     /// [#2550] 저장된 형태 그대로의 바이트 — 압축 해제 없이 반환한다.
+     ///
+-    /// 복호화는 크기 1:1 변환이라 deflate bomb 위험이 없으므로 수행한다. 반환
+-    /// 바이트는 원본 스트림과 같은 압축 상태이며, OLE size prefix 도 (압축 안에)
++    /// 복호화는 크기 1:1 변환이거나(EncryptVersion 4), footer만큼 줄고 정렬 패딩이
++    /// 남는 DES 복호화(EncryptVersion 0)라 deflate bomb 위험이 없으므로 수행한다.
++    /// 반환 바이트는 원본 스트림과 같은 압축 상태이며, OLE size prefix 도 (압축 안에)
+     /// 그대로 들어 있다 — 저장 경로가 이 바이트를 그대로 기록하면 왕복 무손실이다.
+     fn resolve_raw(&self, key: &str) -> Option<crate::model::bin_data::StoredBinData> {
+         let raw = {
+@@ -2018,8 +2068,9 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
+         };
+         let bytes = if self.encrypted {
+             let password = self.password.as_deref().unwrap_or(&[]);
+-            // `decrypt_hwp5_stream` 은 입력 길이로 truncate 하므로 크기가 보존된다.
+-            crypto::decrypt_password_stream(&raw, password)
++            // EncryptVersion 4는 입력 길이로 truncate 되어 크기가 보존된다.
++            crypto::decrypt_password_stream_for_version(&raw, password, self.encrypt_version)
++                .ok()?
+         } else {
+             raw
+         };
+@@ -2048,10 +2099,14 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
+ 
+         let stream_compressed = self.compressed_streams.get(key).copied().unwrap_or(false);
+         let (plain, len) = if self.encrypted {
+-            // 복호화(1:1) 후 압축 여부에 따라 길이만 센다. resolve() 는 오류·상한
++            // 복호화 후 압축 여부에 따라 길이만 센다. resolve() 는 오류·상한
+             // 초과 시 빈 값을 반환하므로 길이도 0 이다.
+             let password = self.password.as_deref().unwrap_or(&[]);
+-            let plain = crypto::decrypt_password_stream(&raw, password);
++            let Ok(plain) =
++                crypto::decrypt_password_stream_for_version(&raw, password, self.encrypt_version)
++            else {
++                return 0;
++            };
+             let len = if stream_compressed {
+                 match cfb_reader::decompressed_len_capped(
+                     &plain,
+@@ -2107,6 +2162,7 @@ fn load_bin_data_content(
+     bin_data_list: &[crate::model::bin_data::BinData],
+     compressed: bool,
+     encrypted: bool,
++    encrypt_version: u32,
+     password: Option<&[u8]>,
+ ) -> Vec<BinDataContent> {
+     use crate::model::bin_data::BinDataType;
+@@ -2127,7 +2183,12 @@ fn load_bin_data_content(
+             }
+             compressed_streams.insert(
+                 storage_name,
+-                bin_data_stream_is_compressed(bd.compression, compressed, encrypted),
++                bin_data_stream_is_compressed(
++                    bd.compression,
++                    compressed,
++                    encrypted,
++                    encrypt_version,
++                ),
+             );
+         }
+     }
+@@ -2139,6 +2200,7 @@ fn load_bin_data_content(
+                 ole_streams,
+                 compressed_streams,
+                 encrypted,
++                encrypt_version,
+                 password: password.map(|p| p.to_vec()),
+             })),
+             Err(e) => {
+@@ -2174,7 +2236,7 @@ fn load_bin_data_content(
+         };
+         let storage_name = format!("BIN{:04X}.{}", bd.storage_id, ext);
+         let stream_compressed =
+-            bin_data_stream_is_compressed(bd.compression, compressed, encrypted);
++            bin_data_stream_is_compressed(bd.compression, compressed, encrypted, encrypt_version);
+ 
+         // [Task #2263] 스트림 존재만 확인하고(압축 해제 없이) 지연 등록한다.
+         //
+@@ -2202,11 +2264,12 @@ fn load_bin_data_content(
+                 // 암호 문서: 복호화+압축해제. 그 외: 압축 해제 시도 (실패 시 원본).
+                 let mut decompressed = if encrypted {
+                     let pwd = password.unwrap();
+-                    match crypto::decrypt_password_protected_limited(
++                    match crypto::decrypt_password_protected_limited_for_version(
+                         &data,
+                         pwd,
+                         stream_compressed,
+                         MAX_PASSWORD_PROTECTED_BIN_DATA_OUTPUT_BYTES,
++                        encrypt_version,
+                     ) {
+                         Ok(d) => d,
+                         Err(e) => {
+@@ -3565,15 +3628,137 @@ mod tests {
+         let encrypted = crypto::encrypt_password_stream_for_test(&compressed, PASSWORD);
+ 
+         assert!(
+-            decode_encrypted_stream_limited(&encrypted, PASSWORD, true, 1024).is_none(),
++            decode_encrypted_stream_limited(
++                &encrypted,
++                PASSWORD,
++                true,
++                1024,
++                crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION
++            )
++            .is_none(),
+             "압축 해제 결과가 상한을 넘으면 materialize하지 않아야 함"
+         );
+         assert_eq!(
+-            decode_encrypted_stream_limited(&encrypted, PASSWORD, true, plaintext.len()).unwrap(),
++            decode_encrypted_stream_limited(
++                &encrypted,
++                PASSWORD,
++                true,
++                plaintext.len(),
++                crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION
++            )
++            .unwrap(),
+             plaintext
+         );
+     }
+ 
++    fn encrypt_hwp_streams_v0_for_test(
++        data: &[u8],
++        password: &[u8],
++        compressed: bool,
++        with_footer: bool,
++    ) -> Vec<u8> {
++        use std::io::{Read, Write};
++
++        let mut compound =
++            cfb::CompoundFile::open(std::io::Cursor::new(data.to_vec())).expect("cfb open");
++        let encrypted_paths: Vec<String> = compound
++            .walk()
++            .filter(|entry| entry.is_stream())
++            .map(|entry| entry.path().to_string_lossy().replace('\\', "/"))
++            .filter(|path| {
++                path == "/DocInfo"
++                    || path.starts_with("/BodyText/")
++                    || path.starts_with("/ViewText/")
++                    || path.starts_with("/BinData/")
++                    || path.starts_with("/Scripts/")
++            })
++            .collect();
++
++        for path in encrypted_paths {
++            let mut raw = Vec::new();
++            {
++                let mut stream = compound.open_stream(&path).expect("암호화 대상 스트림");
++                stream.read_to_end(&mut raw).unwrap();
++            }
++            let encrypted = crypto::encrypt_password_stream_v0_for_test(
++                &raw,
++                password,
++                compressed,
++                with_footer,
++            );
++            let mut stream = compound.create_stream(&path).expect("암호문 스트림 갱신");
++            stream.write_all(&encrypted).unwrap();
++        }
++
++        let bytes = compound.into_inner().into_inner();
++        set_password_header(&bytes, crypto::HWP5_LEGACY_DES_ENCRYPT_VERSION)
++    }
++
++    #[test]
++    fn test_password_encrypted_v0_des_hwp_opens_read_only() {
++        const PASSWORD: &[u8] = b"12345";
++        let source = std::fs::read("samples/2010-01-06.hwp").expect("sample 존재");
++        let baseline = parse_document(&source).expect("기준 파싱");
++
++        for with_footer in [true, false] {
++            let encrypted = encrypt_hwp_streams_v0_for_test(&source, PASSWORD, true, with_footer);
++
++            assert!(matches!(
++                parse_document(&encrypted),
++                Err(ParseError::EncryptedDocument)
++            ));
++            assert!(matches!(
++                parse_document_with_password(&encrypted, b"wrong-password"),
++                Err(ParseError::CryptoError(crypto::CryptoError::WrongPassword))
++            ));
++
++            let decrypted =
++                parse_document_with_password(&encrypted, PASSWORD).expect("v0 DES HWP 파싱");
++            assert_eq!(decrypted.sections.len(), baseline.sections.len());
++            assert_eq!(total_paragraphs(&decrypted), total_paragraphs(&baseline));
++
++            // 읽기 전용 지원: 저장은 기존과 같이 일반 HWP(v4 재암호화 없음)로 강하한다.
++            let saved = crate::serializer::serialize_document(&decrypted).expect("복호 문서 저장");
++            let reparsed = parse_document(&saved).expect("저장 결과 재파싱");
++            assert_eq!(total_paragraphs(&reparsed), total_paragraphs(&baseline));
++        }
++    }
++
++    #[test]
++    fn test_password_encrypted_uncompressed_v0_des_hwp_opens() {
++        const PASSWORD: &[u8] = b"des-uncompressed";
++
++        let mut source_doc = Document::default();
++        source_doc.header.version = crate::model::document::HwpVersion {
++            major: 5,
++            minor: 0,
++            build: 1,
++            revision: 7,
++        };
++        source_doc.doc_properties.section_count = 1;
++        source_doc.sections.push(crate::model::document::Section {
++            paragraphs: vec![crate::model::paragraph::Paragraph {
++                text: "v0 DES 비압축".to_string(),
++                char_count: 9,
++                ..Default::default()
++            }],
++            ..Default::default()
++        });
++
++        let uncompressed =
++            crate::serializer::serialize_document(&source_doc).expect("비압축 기준 HWP");
++        let baseline = parse_document(&uncompressed).expect("비압축 기준 재파싱");
++        let encrypted = encrypt_hwp_streams_v0_for_test(&uncompressed, PASSWORD, false, true);
++
++        assert!(matches!(
++            parse_document_with_password(&encrypted, b"wrong-password"),
++            Err(ParseError::CryptoError(crypto::CryptoError::WrongPassword))
++        ));
++        let decrypted = parse_document_with_password(&encrypted, PASSWORD).expect("비압축 v0 파싱");
++        assert_eq!(decrypted.sections.len(), baseline.sections.len());
++        assert_eq!(total_paragraphs(&decrypted), total_paragraphs(&baseline));
++    }
++
+     #[test]
+     fn test_password_encrypted_uncompressed_hwp_detects_wrong_password() {
+         const PASSWORD: &[u8] = b"uncompressed-password";
+diff --git a/src/wasm_api.rs b/src/wasm_api.rs
+index 80882ecd1d5..d5e5553d660 100644
+--- a/src/wasm_api.rs
++++ b/src/wasm_api.rs
+@@ -775,7 +775,8 @@ impl HwpDocument {
+ 
+     /// 비밀번호로 보호된 HWP/HWPX 파일을 비밀번호와 함께 로드한다.
+     ///
+-    /// HWP5 EncryptVersion 4, 압축 HWP3와 ODF AES-256-CBC HWPX를 지원한다.
++    /// HWP5 EncryptVersion 4·0(구형 DES, 읽기 전용), 압축 HWP3와 ODF AES-256-CBC HWPX를
++    /// 지원한다.
+     /// 구버전/비압축 HWP3 암호화와 DRM은 지원하지 않는다.
+     /// 비밀번호가 틀린 경우 JS 측에서 잡을 수 있도록 에러 메시지에
+     /// "비밀번호가 일치하지 않"이 포함된 `JsValue` 를 반환한다.
+-- 
+2.52.0.windows.1
+

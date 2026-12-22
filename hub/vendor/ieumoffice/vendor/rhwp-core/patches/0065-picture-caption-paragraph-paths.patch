@@ -1,0 +1,222 @@
+From 4a40688c8c7748201ee915b3d01fa0a45bcb2638 Mon Sep 17 00:00:00 2001
+From: pblsketch <pblsketch@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 12:04:41 +0900
+Subject: [PATCH] Support picture caption paragraph edits by path
+
+---
+ src/document_core/commands/text_editing.rs | 156 ++++++++++++++-------
+ 1 file changed, 102 insertions(+), 54 deletions(-)
+
+diff --git a/src/document_core/commands/text_editing.rs b/src/document_core/commands/text_editing.rs
+index fb73ceffd..4ccba176a 100644
+--- a/src/document_core/commands/text_editing.rs
++++ b/src/document_core/commands/text_editing.rs
+@@ -6459,13 +6459,21 @@ impl DocumentCore {
+             .sections
+             .get_mut(section_idx)
+             .ok_or_else(|| HwpError::RenderError(format!("구역 {} 범위 초과", section_idx)))?;
+-        let mut para: &mut Paragraph = section
++        let para = section
+             .paragraphs
+             .get_mut(parent_para_idx)
+             .ok_or_else(|| HwpError::RenderError(format!("문단 {} 범위 초과", parent_para_idx)))?;
++        Self::get_cell_paragraphs_mut_from_path(para, path, 0)
++    }
+
+-        for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
+-            let is_last = i == path.len() - 1;
++    fn get_cell_paragraphs_mut_from_path<'a>(
++        mut para: &'a mut Paragraph,
++        path: &[(usize, usize, usize)],
++        first_step: usize,
++    ) -> Result<&'a mut Vec<Paragraph>, HwpError> {
++        for (offset, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
++            let is_last = offset == path.len() - 1;
++            let i = first_step + offset;
+             let paragraphs = match para.controls.get_mut(ctrl_idx) {
+                 Some(Control::Table(t)) => {
+                     let cell = t.cells.get_mut(cell_idx).ok_or_else(|| {
+@@ -6736,6 +6744,28 @@ impl DocumentCore {
+         )))
+     }
+
++    fn reject_header_footer_root_for_split_merge(
++        &self,
++        section_idx: usize,
++        parent_para_idx: usize,
++        path: &[(usize, usize, usize)],
++    ) -> Result<(), HwpError> {
++        if let [(ctrl_idx, _, _)] = path {
++            let control = self
++                .document
++                .sections
++                .get(section_idx)
++                .and_then(|section| section.paragraphs.get(parent_para_idx))
++                .and_then(|para| para.controls.get(*ctrl_idx));
++            if matches!(control, Some(Control::Header(_) | Control::Footer(_))) {
++                return Err(HwpError::RenderError(
++                    "경로: 머리말·꼬리말 문단은 머리말 API로 고칩니다".to_string(),
++                ));
++            }
++        }
++        Ok(())
++    }
++
+     /// path 기반 셀 문단 분할 (중첩 표 지원)
+     ///
+     /// `restore_meta` 는 병합 undo 전용이다 — 평면 형제와 같은 규약이다 (Task #2342).
+@@ -6754,6 +6784,7 @@ impl DocumentCore {
+             .last()
+             .ok_or_else(|| HwpError::RenderError("경로가 비어있습니다".to_string()))?;
+         let cell_para_idx = last.2;
++        self.reject_header_footer_root_for_split_merge(section_idx, parent_para_idx, path)?;
+         // [#2755] 리플로우 후 재적용할 원본 vpos(분할 대상 문단 첫 seg).
+         let mut split_origin_vpos: Option<i32> = None;
+
+@@ -6770,36 +6801,43 @@ impl DocumentCore {
+
+         // Walk path down to the innermost table cell or shape text box.
+         for (i, &(ctrl_idx, cell_idx, _cpi)) in path.iter().enumerate() {
+-            let paragraphs: &mut Vec<Paragraph> = match para.controls.get_mut(ctrl_idx) {
+-                Some(Control::Table(t)) => {
+-                    let cell = t
+-                        .cells
+-                        .get_mut(cell_idx)
+-                        .ok_or_else(|| HwpError::RenderError("셀 범위 초과".to_string()))?;
+-                    &mut cell.paragraphs
+-                }
+-                Some(Control::Shape(shape)) => {
+-                    let text_box = super::super::helpers::get_textbox_at_mut(shape, cell_idx)
+-                        .ok_or_else(|| {
++            let in_picture_caption =
++                matches!(para.controls.get(ctrl_idx), Some(Control::Picture(_)));
++            let paragraphs = if in_picture_caption {
++                // The shared resolver handles the caption and any deeper steps.
++                Self::get_cell_paragraphs_mut_from_path(para, &path[i..], i)?
++            } else {
++                match para.controls.get_mut(ctrl_idx) {
++                    Some(Control::Table(t)) => {
++                        let cell = t
++                            .cells
++                            .get_mut(cell_idx)
++                            .ok_or_else(|| HwpError::RenderError("셀 범위 초과".to_string()))?;
++                        &mut cell.paragraphs
++                    }
++                    Some(Control::Shape(shape)) => {
++                        let text_box = super::super::helpers::get_textbox_at_mut(shape, cell_idx)
++                            .ok_or_else(|| {
+                             HwpError::RenderError("경로: 글상자가 아닙니다".to_string())
+                         })?;
+-                    &mut text_box.paragraphs
+-                }
+-                // Header/footer root: descend into the table or shape hosted in its paragraph.
+-                Some(ctrl @ (Control::Header(_) | Control::Footer(_)))
+-                    if i == 0 && cell_idx == 0 && path.len() > 1 =>
+-                {
+-                    para = ctrl
+-                        .header_footer_paragraphs_mut()
+-                        .and_then(|paragraphs| paragraphs.get_mut(_cpi))
+-                        .ok_or_else(|| {
+-                            HwpError::RenderError("머리말·꼬리말 문단 범위 초과".to_string())
+-                        })?;
+-                    continue;
++                        &mut text_box.paragraphs
++                    }
++                    // Header/footer root: descend into the table or shape hosted in its paragraph.
++                    Some(ctrl @ (Control::Header(_) | Control::Footer(_)))
++                        if i == 0 && cell_idx == 0 && path.len() > 1 =>
++                    {
++                        para = ctrl
++                            .header_footer_paragraphs_mut()
++                            .and_then(|paragraphs| paragraphs.get_mut(_cpi))
++                            .ok_or_else(|| {
++                                HwpError::RenderError("머리말·꼬리말 문단 범위 초과".to_string())
++                            })?;
++                        continue;
++                    }
++                    _ => return Err(HwpError::RenderError("경로: 표가 아닙니다".to_string())),
+                 }
+-                _ => return Err(HwpError::RenderError("경로: 표가 아닙니다".to_string())),
+             };
+-            if i == path.len() - 1 {
++            if in_picture_caption || i == path.len() - 1 {
+                 // Split paragraph inside this cell/textbox; reflow/vpos runs after borrow ends.
+                 if cell_para_idx >= paragraphs.len() {
+                     return Err(HwpError::RenderError("셀문단 범위 초과".to_string()));
+@@ -6878,6 +6916,7 @@ impl DocumentCore {
+             ));
+         }
+         let prev_idx = cell_para_idx - 1;
++        self.reject_header_footer_root_for_split_merge(section_idx, parent_para_idx, path)?;
+         // [#2755] 리플로우 후 재적용할 원본 vpos(병합 생존 문단 첫 seg).
+         let mut merge_origin_vpos: Option<i32> = None;
+
+@@ -6895,34 +6934,43 @@ impl DocumentCore {
+         // 사라지는 문단의 스코프 메타 — undo(split)가 되돌릴 값이다 (Task #2342).
+         let mut removed_meta: Option<ParaMeta> = None;
+         for (i, &(ctrl_idx, cell_idx, _cpi)) in path.iter().enumerate() {
+-            let paragraphs: &mut Vec<Paragraph> = match para.controls.get_mut(ctrl_idx) {
+-                Some(Control::Table(t)) => {
+-                    let cell = t
+-                        .cells
+-                        .get_mut(cell_idx)
+-                        .ok_or_else(|| HwpError::RenderError("셀 범위 초과".to_string()))?;
+-                    &mut cell.paragraphs
+-                }
+-                Some(Control::Shape(shape)) => {
+-                    let text_box = super::super::helpers::get_textbox_at_mut(shape, cell_idx)
+-                        .ok_or_else(|| HwpError::RenderError("경로: 글상자가 아닙니다".to_string()))?;
+-                    &mut text_box.paragraphs
+-                }
+-                // Header/footer root: descend into the table or shape hosted in its paragraph.
+-                Some(ctrl @ (Control::Header(_) | Control::Footer(_)))
+-                    if i == 0 && cell_idx == 0 && path.len() > 1 =>
+-                {
+-                    para = ctrl
+-                        .header_footer_paragraphs_mut()
+-                        .and_then(|paragraphs| paragraphs.get_mut(_cpi))
+-                        .ok_or_else(|| {
+-                            HwpError::RenderError("머리말·꼬리말 문단 범위 초과".to_string())
++            let in_picture_caption =
++                matches!(para.controls.get(ctrl_idx), Some(Control::Picture(_)));
++            let paragraphs = if in_picture_caption {
++                // The shared resolver handles the caption and any deeper steps.
++                Self::get_cell_paragraphs_mut_from_path(para, &path[i..], i)?
++            } else {
++                match para.controls.get_mut(ctrl_idx) {
++                    Some(Control::Table(t)) => {
++                        let cell = t
++                            .cells
++                            .get_mut(cell_idx)
++                            .ok_or_else(|| HwpError::RenderError("셀 범위 초과".to_string()))?;
++                        &mut cell.paragraphs
++                    }
++                    Some(Control::Shape(shape)) => {
++                        let text_box = super::super::helpers::get_textbox_at_mut(shape, cell_idx)
++                            .ok_or_else(|| {
++                            HwpError::RenderError("경로: 글상자가 아닙니다".to_string())
+                         })?;
+-                    continue;
++                        &mut text_box.paragraphs
++                    }
++                    // Header/footer root: descend into the table or shape hosted in its paragraph.
++                    Some(ctrl @ (Control::Header(_) | Control::Footer(_)))
++                        if i == 0 && cell_idx == 0 && path.len() > 1 =>
++                    {
++                        para = ctrl
++                            .header_footer_paragraphs_mut()
++                            .and_then(|paragraphs| paragraphs.get_mut(_cpi))
++                            .ok_or_else(|| {
++                                HwpError::RenderError("머리말·꼬리말 문단 범위 초과".to_string())
++                            })?;
++                        continue;
++                    }
++                    _ => return Err(HwpError::RenderError("경로: 표가 아닙니다".to_string())),
+                 }
+-                _ => return Err(HwpError::RenderError("경로: 표가 아닙니다".to_string())),
+             };
+-            if i == path.len() - 1 {
++            if in_picture_caption || i == path.len() - 1 {
+                 if cell_para_idx >= paragraphs.len() {
+                     return Err(HwpError::RenderError("셀문단 범위 초과".to_string()));
+                 }

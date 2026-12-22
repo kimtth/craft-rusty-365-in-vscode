@@ -1,0 +1,647 @@
+# 한국어 (ko) interface catalog for DeckCraft.
+# Columns, separated by a TAB: context, English source text, translation.
+	  Fixed date (empty = update automatically):	  고정 날짜(비워 두면 자동 업데이트):
+	  Footer text:	  바닥글 텍스트:
+	  Present  	  발표  
+	 (not checked)	 (검사 안 함)
+	 — Edited	 — 편집됨
+	(no spelling suggestions)	(맞춤법 추천 없음)
+	+ Add	+ 추가
+	+ New Comment	+ 새 댓글
+	+ Row	+ 행
+	+ Series	+ 계열
+	3-D Format	3차원 서식
+	3-D Rotation	3차원 회전
+	About DeckCraft	DeckCraft 정보
+	Accept Revision	변경 내용 수락
+	Accept\nAll	모두\n수락
+	Action	동작
+	Action Buttons	동작 단추
+	Action Settings	동작 설정
+	Action Settings…	동작 설정…
+	Add a title with a picture or some text to get layout ideas.	그림이나 텍스트가 있는 제목을 추가하면 레이아웃 아이디어를 얻을 수 있습니다.
+	Add Animation	애니메이션 추가
+	Add Pictures…	그림 추가…
+	Add Point	점 추가
+	Add Section	구역 추가
+	Add\nAnimation	애니메이션\n추가
+	Adjust Shape	도형 조정
+	After	이후
+	Album theme	앨범 테마
+	Align Cell Text	셀 텍스트 맞춤
+	ALL pictures black and white	모든 그림을 흑백으로
+	An open-source, clean-room project. Not affiliated with Microsoft.	클린룸 방식의 오픈 소스 프로젝트입니다. Microsoft와 관련이 없습니다.
+	Animation Painter (double-click to keep it on)	애니메이션 복사 (두 번 클릭하면 계속 켜짐)
+	Animation Styles	애니메이션 스타일
+	Animation\nPane	애니메이션\n창
+	Animations	애니메이션
+	Applies to this presentation's theme colours.	이 프레젠테이션의 테마 색에 적용됩니다.
+	Apply Animation	애니메이션 적용
+	Apply Design Idea	디자인 아이디어 적용
+	Apply only to this picture	이 그림에만 적용
+	Apply to All	모두에 적용
+	Apply To All	모두에 적용
+	Apply\nTo All	모두에\n적용
+	Artistic\nEffects	꾸밈\n효과
+	As:	형식:
+	Audio from File…	파일에서 오디오…
+	AutoCorrect as you type	입력하는 동안 자동 고침
+	AutoCorrect Options…	자동 고침 옵션…
+	Autofit	자동 맞춤
+	Automatic bulleted and numbered lists	글머리 기호 및 번호 목록 자동 만들기
+	Available formats:	사용 가능한 형식:
+	Back (Esc)	뒤로 (Esc)
+	Background\nStyles	배경\n스타일
+	Blank Presentation	빈 프레젠테이션
+	Body:	본문:
+	Bring\nForward	앞으로\n가져오기
+	Browse for Themes…	테마 찾아보기…
+	Bullets and Numbering	글머리 기호 및 번호
+	Bullets and Numbering…	글머리 기호 및 번호…
+	Camera capture is not available yet	카메라 캡처는 아직 사용할 수 없습니다
+	Caps	대문자
+	Captions under pictures	그림 아래 캡션
+	Change File Type	파일 형식 변경
+	Change Spelling	맞춤법 변경
+	Change to:	변경할 내용:
+	Chart cell	차트 셀
+	Chart Data	차트 데이터
+	Chart Elements	차트 요소
+	Chart…	차트…
+	Check for Updates…	업데이트 확인…
+	Choose a SmartArt Graphic	SmartArt 그래픽 선택
+	Choosing a presentation to reuse needs the desktop app	재사용할 프레젠테이션을 선택하려면 데스크톱 앱이 필요합니다
+	Choosing a sound file needs the desktop app	사운드 파일을 선택하려면 데스크톱 앱이 필요합니다
+	Click a colour in the picture to make it transparent	그림에서 투명하게 만들 색을 클릭하세요
+	Click a symbol to insert it at the insertion point.	기호를 클릭하면 삽입 위치에 삽입됩니다.
+	Click the slide to take the colour under the pointer	슬라이드를 클릭하면 포인터 아래의 색을 가져옵니다
+	Click to add notes	클릭하여 노트 추가
+	Click to add text	클릭하여 텍스트 추가
+	Click to change this one; Shift-click to change all	클릭하면 이 항목만, Shift+클릭하면 모두 변경됩니다
+	Close Path	경로 닫기
+	Close\nMaster View	마스터 보기\n닫기
+	Collapse the Ribbon	리본 메뉴 축소
+	Columns…	열…
+	Command Palette	명령 팔레트
+	Community Links	커뮤니티 링크
+	Compare this presentation with a revised copy from Review › Compare.	검토 › 비교에서 이 프레젠테이션을 수정본과 비교하세요.
+	Compare…	비교…
+	Compress	압축
+	Compression options	압축 옵션
+	Convert to SmartArt	SmartArt로 변환
+	Copy path	경로 복사
+	Correct accidental use of cAPS LOCK key	Caps Lock 키를 잘못 사용한 경우 자동 수정
+	Create a PDF Document	PDF 문서 만들기
+	Create Handouts	유인물 만들기
+	Create New Theme Colors	새 테마 색 만들기
+	Create New Theme Fonts	새 테마 글꼴 만들기
+	Crop to Shape	도형에 맞춰 자르기
+	Custom character:	사용자 지정 문자:
+	Custom Show 1	사용자 지정 쇼 1
+	Custom Shows	사용자 지정 쇼
+	Custom Slide Show	사용자 지정 슬라이드 쇼
+	Custom\nShow	사용자 지정\n쇼
+	Customize Colors…	색 사용자 지정…
+	Customize Fonts…	글꼴 사용자 지정…
+	Dark appearance	어두운 모양
+	Dark\nMode	어두운\n모드
+	Dash	대시
+	Date &\nTime	날짜 및\n시간
+	Date and time	날짜 및 시간
+	DeckCraft has no accounts: there is nothing to sign in to, and your presentations stay on your device.	DeckCraft에는 계정이 없습니다. 로그인할 필요가 없으며 프레젠테이션은 사용자의 기기에만 보관됩니다.
+	DeckCraft prints through a PDF: it downloads, ready to print from your browser or PDF viewer.	DeckCraft는 PDF를 통해 인쇄합니다. PDF가 다운로드되면 브라우저나 PDF 뷰어에서 인쇄하세요.
+	DeckCraft prints through a PDF: it opens in your PDF viewer, where you choose the printer.	DeckCraft는 PDF를 통해 인쇄합니다. PDF 뷰어에서 열리며 거기서 프린터를 선택하세요.
+	Decrease List Level	목록 수준 내리기
+	Decrease {label}	{label} 줄이기
+	Default tab stops (in):	기본 탭 간격(인치):
+	Delay	지연
+	Delay:	지연:
+	Delete cropped areas of pictures	그림의 잘린 영역 삭제
+	Delete Guide	안내선 삭제
+	Delete Layout	레이아웃 삭제
+	Delete Point	점 삭제
+	Delete Repeated Word	반복된 단어 삭제
+	Delete Segment	세그먼트 삭제
+	Delete Slide	슬라이드 삭제
+	Delete Text	텍스트 삭제
+	Design\nIdeas	디자인\n아이디어
+	Display drawing guides on screen	화면에 그리기 안내선 표시
+	Display grid on screen	화면에 눈금선 표시
+	Distribute Horizontally	가로 간격 동일하게
+	Distribute Vertically	세로 간격 동일하게
+	Don't show on title slide	제목 슬라이드에는 표시 안 함
+	Duplicate Selected Slides	선택한 슬라이드 복제
+	Duplicate Slide	슬라이드 복제
+	Duration:	재생 시간:
+	e.g. 1-3, 5	예: 1-3, 5
+	Edit Alt Text…	대체 텍스트 편집…
+	Edit Photo Album…	사진 앨범 편집…
+	Edit Points	점 편집
+	Edit SmartArt Text	SmartArt 텍스트 편집
+	Edit Text	텍스트 편집
+	Edit the data: first row = series names, first column = categories.	데이터를 편집하세요. 첫 행은 계열 이름, 첫 열은 항목입니다.
+	Effect Options	효과 옵션
+	Effect\nOptions	효과\n옵션
+	Email address:	이메일 주소:
+	End Review	검토 종료
+	End Show	쇼 종료
+	End trim (s):	끝 자르기(초):
+	End\nReview	검토\n종료
+	Exit Edit Points	점 편집 종료
+	Export the presentation as:	프레젠테이션 내보내기 형식:
+	Fade in (s):	페이드 인(초):
+	Fade out (s):	페이드 아웃(초):
+	Find whole words only	전체 단어만 찾기
+	Fit slide to current window	슬라이드를 현재 창에 맞춤
+	Fit to Window	창에 맞춤
+	Fit to\nWindow	창에\n맞춤
+	Follow Path	경로 따라가기
+	Font name	글꼴 이름
+	Footers	바닥글
+	For rectangles and rounded rectangles	사각형과 둥근 사각형용
+	Format Background	배경 서식
+	Format Background…	배경 서식…
+	Format Painter (double-click to keep it on)	서식 복사 (두 번 클릭하면 계속 켜짐)
+	Format\nBackground	배경\n서식
+	Format\nPane	서식\n창
+	Frame shape	프레임 도형
+	Frame Slides	슬라이드 테두리
+	Freeform	자유 곡선
+	From slide:	시작 슬라이드:
+	From the top-left corner of the slide	슬라이드의 왼쪽 위 모서리 기준
+	From\nCurrent Slide	현재\n슬라이드부터
+	Gradient bar	그라데이션 막대
+	Gradient…	그라데이션…
+	Grid Options	눈금 옵션
+	Grid Options…	눈금 옵션…
+	Grid\nOptions	눈금\n옵션
+	Group Objects	개체 그룹화
+	Handout Master	유인물 마스터
+	Handout Placeholders	유인물 자리 표시자
+	Handout\nMaster	유인물\n마스터
+	Hanging	내어쓰기
+	Header &\nFooter	머리글 및\n바닥글
+	Header and Footer	머리글 및 바닥글
+	Header and Footer…	머리글 및 바닥글…
+	Heading and body fonts for this presentation.	이 프레젠테이션의 제목 및 본문 글꼴입니다.
+	Heading:	제목:
+	Heavy	두껍게
+	Height ({abbr}):	높이({abbr}):
+	Hide background graphics	배경 그래픽 숨기기
+	Hide Background Graphics	배경 그래픽 숨기기
+	Hide During Show	쇼 중에 숨기기
+	Hide Slide	슬라이드 숨기기
+	Hide\nSlide	슬라이드\n숨기기
+	Highlight click	클릭 강조
+	How would you describe this object and its context to someone who is blind or has low vision?	시각 장애가 있거나 시력이 낮은 사람에게 이 개체와 그 맥락을 어떻게 설명하시겠습니까?
+	Include hidden slides	숨긴 슬라이드 포함
+	Increase List Level	목록 수준 올리기
+	Increase {label}	{label} 늘리기
+	Ink to Math (coming soon)	잉크 수식 변환 (출시 예정)
+	Ink to Shape: turn drawn lines, rectangles, ovals and triangles into shapes	잉크를 도형으로: 그린 선, 사각형, 원, 삼각형을 도형으로 바꿉니다
+	Ink to Text (coming soon)	잉크 텍스트 변환 (출시 예정)
+	Insert Layout	레이아웃 삽입
+	Insert Picture	그림 삽입
+	Insert picture from file…	파일에서 그림 삽입…
+	Insert Picture in SmartArt	SmartArt에 그림 삽입
+	Insert Picture in SmartArt…	SmartArt에 그림 삽입…
+	Insert Placeholder	자리 표시자 삽입
+	Insert Synonym	동의어 삽입
+	Insert\nBelow	아래에\n삽입
+	Insert\nLayout	레이아웃\n삽입
+	Insert\nLeft	왼쪽에\n삽입
+	Insert\nPlaceholder	자리 표시자\n삽입
+	Insert\nRight	오른쪽에\n삽입
+	Insert…	삽입…
+	Join our community on Discord	Discord 커뮤니티에 참여하세요
+	Justify low	양쪽 맞춤(좁게)
+	Keep source formatting	원본 서식 유지
+	Keeps the layout, fonts and pictures	레이아웃, 글꼴, 그림을 유지합니다
+	Language for All Text	모든 텍스트의 언어
+	Layout Placeholders	레이아웃 자리 표시자
+	Learn\nMore	자세히\n알아보기
+	Leave the slide background out: only what is on the slide is drawn	슬라이드 배경을 제외합니다. 슬라이드 위의 내용만 그려집니다
+	Less Brightness	밝기 낮추기
+	Less Contrast	대비 낮추기
+	Light/Dark appearance	밝은/어두운 모양
+	Loop continuously until 'Esc'	'Esc'를 누를 때까지 계속 반복
+	Loop forever	무한 반복
+	Loop until Stopped	중지할 때까지 반복
+	Margins (pt)	여백(pt)
+	Maximize content (else ensure fit)	콘텐츠 최대화 (해제하면 맞춤 우선)
+	Media position	미디어 위치
+	Merge Shapes	도형 병합
+	MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors	MIT OR Apache-2.0 · © 2026 ArtCraft Team and the DeckCraft contributors
+	Month names and AM/PM are listed for English. Other languages list the numeric date and 24-hour time.	월 이름과 오전/오후는 영어 기준으로 표시됩니다. 다른 언어에서는 숫자 날짜와 24시간제 시간이 표시됩니다.
+	More Brightness	밝기 높이기
+	More Colors… #	다른 색… #
+	More Contrast	대비 높이기
+	More presentations	프레젠테이션 더 보기
+	More templates	템플릿 더 보기
+	More themes	테마 더 보기
+	Move Guide	안내선 이동
+	Move Handle	핸들 이동
+	Move Point	점 이동
+	Move Section	구역 이동
+	Move Section Down	구역 아래로 이동
+	Move Section Up	구역 위로 이동
+	Move Slide	슬라이드 이동
+	New Photo Album…	새 사진 앨범…
+	New show name:	새 쇼 이름:
+	New Slide	새 슬라이드
+	New Slide (⇧⌘N)	새 슬라이드 (⇧⌘N)
+	New Text Box	새 텍스트 상자
+	New\nSlide	새\n슬라이드
+	No accessibility issues found. People with disabilities should not have difficulty reading this document.	접근성 문제가 없습니다. 장애가 있는 사람도 이 문서를 읽는 데 어려움이 없습니다.
+	No comments.	댓글이 없습니다.
+	No differences left.	남은 차이가 없습니다.
+	No icons match.	일치하는 아이콘이 없습니다.
+	No notes.	노트가 없습니다.
+	No pictures yet	아직 그림이 없습니다
+	No presentation is open.	열려 있는 프레젠테이션이 없습니다.
+	Not a copy of this presentation: slides are matched by position.	이 프레젠테이션의 사본이 아닙니다. 슬라이드는 위치를 기준으로 대응됩니다.
+	Notes	노트
+	Notes Master	노트 마스터
+	Notes Page	노트 페이지
+	Notes Placeholders	노트 자리 표시자
+	Notes\nMaster	노트\n마스터
+	Nothing to print: every slide in the range is hidden.	인쇄할 내용이 없습니다. 범위 안의 모든 슬라이드가 숨겨져 있습니다.
+	Number:	번호:
+	On Click of… (none)	클릭 대상… (없음)
+	On Mouse Click	마우스를 클릭할 때
+	Open a presentation from a folder (Ctrl+O)	폴더에서 프레젠테이션 열기 (Ctrl+O)
+	Open another window on this presentation	이 프레젠테이션을 새 창에서 열기
+	Open Dialog	대화 상자 열기
+	Open file location	파일 위치 열기
+	Open Path	경로 열기
+	Open source under MIT OR Apache-2.0. Not affiliated with Microsoft.	MIT OR Apache-2.0 라이선스의 오픈 소스입니다. Microsoft와 관련이 없습니다.
+	Opens on any device with a PDF viewer	PDF 뷰어가 있는 모든 기기에서 열 수 있습니다
+	Order Objects	개체 순서
+	Ordinals (1st) with superscript	서수(1st)를 위 첨자로
+	Other Sound…	다른 사운드…
+	Outline View	개요 보기
+	Page Setup…	페이지 설정…
+	Paper size	용지 크기
+	Paste and Match Formatting	붙여넣고 서식 맞추기
+	Paste or type an outline. Unindented lines become slide titles; tab-indented lines become bullets.	개요를 붙여넣거나 입력하세요. 들여쓰기 없는 줄은 슬라이드 제목이 되고, 탭으로 들여쓴 줄은 글머리 기호가 됩니다.
+	Pause animated GIF	애니메이션 GIF 일시 중지
+	Percent:	백분율:
+	Photo Album	사진 앨범
+	Photo Album options	사진 앨범 옵션
+	Photo Album…	사진 앨범…
+	Photo\nAlbum	사진\n앨범
+	Pick a design for this slide. Ideas are generated on your device.	이 슬라이드에 사용할 디자인을 선택하세요. 아이디어는 사용자의 기기에서 생성됩니다.
+	Pick a graphic; type one item per line.	그래픽을 선택하고 한 줄에 항목 하나씩 입력하세요.
+	Picture from File…	파일에서 그림…
+	Picture layout	그림 레이아웃
+	Picture source	그림 원본
+	Pictures in album	앨범의 그림
+	Play Across Slides	슬라이드에 걸쳐 재생
+	Play animated GIF	애니메이션 GIF 재생
+	Play from\nCurrent Slide	현재 슬라이드부터\n재생
+	Play from\nStart	처음부터\n재생
+	Play Full Screen	전체 화면으로 재생
+	Play Narrations	내레이션 재생
+	Play this slide's animations on the canvas	이 슬라이드의 애니메이션을 캔버스에서 재생
+	Playback	재생
+	Point Type	점 유형
+	Position and Size	위치 및 크기
+	Position Objects	개체 위치
+	Poster Frame	포스터 프레임
+	Presentations	프레젠테이션
+	Presentations and slide shows, rebuilt from scratch in pure Rust.	순수 Rust로 처음부터 다시 만든 프레젠테이션 및 슬라이드 쇼 프로그램입니다.
+	Presentations you open show up here. Use Open to browse for one.	연 프레젠테이션이 여기에 표시됩니다. 열기를 사용해 찾아보세요.
+	Presenter View	발표자 보기
+	Presenter\nView	발표자\n보기
+	Preview Animations	애니메이션 미리 보기
+	Print Hidden Slides	숨긴 슬라이드 인쇄
+	Print layout	인쇄 레이아웃
+	Print layout:	인쇄 레이아웃:
+	Print range	인쇄 범위
+	Print them for your audience	청중용으로 인쇄합니다
+	Product Information	제품 정보
+	Program:	프로그램:
+	Put a picture in the selected node's picture placeholder	선택한 노드의 그림 자리 표시자에 그림 넣기
+	Quick Styles	빠른 스타일
+	Reading View	읽기 보기
+	Recolor	다시 칠하기
+	Record	녹화
+	Recording narration needs audio capture (coming soon)	내레이션 녹음에는 오디오 캡처가 필요합니다 (출시 예정)
+	Recover Unsaved Presentations	저장하지 않은 프레젠테이션 복구
+	Regroup	다시 그룹화
+	Rehearse\nTimings	리허설\n타이밍
+	Remove All Animations	모든 애니메이션 제거
+	Remove All Sections	모든 구역 제거
+	Remove Animation	애니메이션 제거
+	Remove bullets and numbering	글머리 기호 및 번호 제거
+	Remove Section	구역 제거
+	Remove Section & Slides	구역 및 슬라이드 제거
+	Remove Shape	도형 제거
+	Remove stop	중지점 제거
+	Remove the picture style	그림 스타일 제거
+	Remove\nBackground	배경\n제거
+	Rename Layout	레이아웃 이름 바꾸기
+	Rename Section	구역 이름 바꾸기
+	Rename Section…	구역 이름 바꾸기…
+	Rename Slide	슬라이드 이름 바꾸기
+	Reorder Animation	애니메이션 순서 변경
+	Reorder Objects	개체 순서 변경
+	Repeated word	반복된 단어
+	Replace Font	글꼴 바꾸기
+	Replace Fonts	글꼴 바꾸기
+	Replace Fonts…	글꼴 바꾸기…
+	Replace fractions (1/2) with fraction characters (½)	분수(1/2)를 분수 문자(½)로 바꾸기
+	Replace straight quotes with smart quotes	직선 따옴표를 곡선 따옴표로 바꾸기
+	Reply…	답글…
+	Rescan Installed Fonts	설치된 글꼴 다시 검색
+	Reset 3-D	3차원 초기화
+	Reset Background	배경 초기화
+	Reset Effects	효과 초기화
+	Reset Slide	슬라이드 초기화
+	Reset Slide Background	슬라이드 배경 초기화
+	Reset Style	스타일 초기화
+	Reset to Defaults	기본값으로 초기화
+	Resolve Thread	스레드 해결
+	Reuse Slides	슬라이드 재사용
+	Reuse Slides…	슬라이드 재사용…
+	Rewind after Playing	재생 후 되감기
+	Ribbon Tab	리본 탭
+	Right-click any ribbon button to add it.	리본 단추를 마우스 오른쪽 단추로 클릭하여 추가하세요.
+	Rotate Left	왼쪽으로 회전
+	Rotate Right	오른쪽으로 회전
+	Save as type	파일 형식
+	Scheme name	구성표 이름
+	Screenshot	스크린샷
+	Screenshot (not available yet)	스크린샷 (아직 사용할 수 없음)
+	ScreenTip:	화면 설명:
+	Search commands (⇧⌘P)	명령 검색 (⇧⌘P)
+	Search commands…	명령 검색…
+	Search for a file	파일 검색
+	Search for a word	단어 검색
+	Search for themes and templates	테마 및 템플릿 검색
+	Seconds per slide:	슬라이드당 시간(초):
+	Section	구역
+	Segment Type	세그먼트 유형
+	Select a chart first.	먼저 차트를 선택하세요.
+	Select a shape to format it.	서식을 지정할 도형을 선택하세요.
+	Select a SmartArt graphic to edit its text.	텍스트를 편집할 SmartArt 그래픽을 선택하세요.
+	Select a word on the slide, or type one above.	슬라이드에서 단어를 선택하거나 위에 입력하세요.
+	Select an object on the slide and add an animation from the Animations tab.	슬라이드에서 개체를 선택한 다음 애니메이션 탭에서 애니메이션을 추가하세요.
+	Select None	선택 안 함
+	Selection\nPane	선택\n창
+	Send\nBackward	뒤로\n보내기
+	Set as Default Shape	기본 도형으로 설정
+	Set Text	텍스트 설정
+	Set Transparent Color	투명한 색 설정
+	Set Up Slide Show	슬라이드 쇼 설정
+	Set Up\nSlide Show	슬라이드 쇼\n설정
+	Set Zoom	확대/축소 설정
+	Several slides on each page of a PDF	PDF 한 페이지에 슬라이드 여러 장
+	Shape\nStyles	도형\n스타일
+	Show Media Controls	미디어 컨트롤 표시
+	Show smart guides	스마트 안내선 표시
+	Show type	쇼 유형
+	Show without animation	애니메이션 없이 쇼 보기
+	Show without narration	내레이션 없이 쇼 보기
+	Show/Hide	표시/숨기기
+	Size (% of text):	크기(텍스트의 %):
+	Size and Position	크기 및 위치
+	Size and Position…	크기 및 위치…
+	Slide Master	슬라이드 마스터
+	Slide number	슬라이드 번호
+	Slide Number	슬라이드 번호
+	Slide Show	슬라이드 쇼
+	Slide Size	슬라이드 크기
+	Slide Sorter	슬라이드 정렬
+	Slide {n} of {total}	슬라이드 {n} / {total}
+	Slide\nMaster	슬라이드\n마스터
+	Slide\nNumber	슬라이드\n번호
+	Slide\nSize	슬라이드\n크기
+	Slides	슬라이드
+	Slides (e.g. 1,3,5):	슬라이드(예: 1,3,5):
+	Slides from Outline	개요에서 슬라이드 만들기
+	Slides from Outline…	개요에서 슬라이드 만들기…
+	Slides per page	페이지당 슬라이드 수
+	Slides sized for:	슬라이드 크기 대상:
+	Slides:	슬라이드:
+	SmartArt items	SmartArt 항목
+	SmartArt text	SmartArt 텍스트
+	Smooth Corners	모서리 부드럽게
+	Snap	맞춤
+	Snap objects to grid	개체를 눈금에 맞춤
+	Snap objects to other objects	개체를 다른 개체에 맞춤
+	Spacing (in):	간격(인치):
+	Spelling is checked for languages marked (dictionary).	(사전)으로 표시된 언어에 대해 맞춤법을 검사합니다.
+	Split\nCells	셀\n분할
+	Start Automatically	자동으로 시작
+	Start time (s):	시작 시간(초):
+	System language	시스템 언어
+	Tab stop position (in):	탭 위치(인치):
+	Tab stops:	탭 위치:
+	Table Eraser	표 지우개
+	Table…	표…
+	Task Pane	작업 창
+	Text Box Margins	텍스트 상자 여백
+	Text box:	텍스트 상자:
+	Text ruler	텍스트 눈금자
+	Text Shadow	텍스트 그림자
+	Text Transform	텍스트 변환
+	Text Transparency	텍스트 투명도
+	Text\nPane	텍스트\n창
+	The presentation keeps its own file	프레젠테이션이 자체 파일을 유지합니다
+	The spelling check is complete. No issues found.	맞춤법 검사가 완료되었습니다. 문제가 없습니다.
+	Themes (whole presentation)	테마(프레젠테이션 전체)
+	This presentation has no custom shows (Slide Show ▸ Custom Slide Show).	이 프레젠테이션에는 사용자 지정 쇼가 없습니다 (슬라이드 쇼 ▸ 사용자 지정 슬라이드 쇼).
+	Three a page leaves lines for notes	페이지당 3장이면 노트용 줄이 함께 들어갑니다
+	Tile picture as texture	그림을 질감으로 바둑판식 배열
+	Timing	타이밍
+	To slide:	끝 슬라이드:
+	Transition	전환
+	Transitions	전환
+	Translation needs a language model (not bundled)	번역에는 언어 모델이 필요합니다 (포함되어 있지 않음)
+	Transparent background	투명 배경
+	Trigger	트리거
+	Trim	자르기
+	Trim Media	미디어 자르기
+	Type an equation in linear form (e.g. a^2+b^2=c^2, x=(-b±√(b^2-4ac))/2a).	수식을 선형 형식으로 입력하세요 (예: a^2+b^2=c^2, x=(-b±√(b^2-4ac))/2a).
+	Type and organise the diagram's text	다이어그램의 텍스트를 입력하고 정리합니다
+	Type your text here	여기에 텍스트 입력
+	Update automatically	자동으로 업데이트
+	Use Timings	타이밍 사용
+	Use timings, if present	타이밍이 있으면 사용
+	User Information	사용자 정보
+	Variants	변형
+	Vertical alignment	세로 맞춤
+	Video from File…	파일에서 비디오…
+	Wavy	물결
+	Widescreen (16:9)	와이드스크린 (16:9)
+	Width (pixels):	너비(픽셀):
+	Width ({abbr}):	너비({abbr}):
+	Width: 	너비: 
+	Window title bar	창 제목 표시줄
+	Wrap text in shape	도형 안에서 텍스트 줄 바꿈
+	Wrap Text in Shape	도형 안에서 텍스트 줄 바꿈
+	Your name (comments):	이름(댓글용):
+	Zoom level	확대/축소 수준
+	Zoom to	확대/축소 대상
+	{label} value	{label} 값
+	{name} options	{name} 옵션
+	3-D	3차원
+	Accept	수락
+	Accessibility Checker	접근성 검사기
+	Account	계정
+	Add Shape	도형 추가
+	Address:	주소:
+	After:	뒤쪽:
+	All caps	모두 대문자
+	Alt Text	대체 텍스트
+	Alt text	대체 텍스트
+	Artistic Effects	예술 효과
+	AutoCorrect	자동 고침
+	Back	뒤로
+	Banded Columns	줄무늬 열
+	Banded Rows	줄무늬 행
+	Bullets	글머리 기호
+	Capitalize first letter of sentences	문장 첫 글자를 대문자로 바꾸기
+	Capitalize names of days	요일 이름을 대문자로 시작하기
+	Cell Margins	셀 여백
+	Change Chart Type	차트 종류 변경
+	Change Colors	색 변경
+	Change Layout	레이아웃 변경
+	Change Picture	그림 변경
+	Change Picture…	그림 변경…
+	Change Shape	도형 변경
+	Change\nChart Type	차트 종류\n변경
+	Character Spacing	문자 간격
+	Chart	차트
+	Chart Design	차트 디자인
+	Check\nAccessibility	접근성\n검사
+	Clear All Formatting	모든 서식 지우기
+	Compress Pictures	그림 압축
+	Connect Shapes	도형 연결
+	Convert to Shapes	도형으로 변환
+	Convert to Text	텍스트로 변환
+	Correct TWo INitial CApitals	연속된 두 대문자를 바로잡기
+	Corrections	수정 사항
+	Customize Quick Access Toolbar	빠른 실행 도구 모음 사용자 지정
+	Dark Mode	어두운 모드
+	Date & Time	날짜 및 시간
+	Delete Columns	열 삭제
+	Delete Comment	댓글 삭제
+	Delete Rows	행 삭제
+	Delete Table	표 삭제
+	Demote	수준 내리기
+	Design	디자인
+	Distribute Columns	열 균등 분할
+	Distribute Rows	행 균등 분할
+	Distributed	균등 분할
+	Do not check spelling or grammar	맞춤법 및 문법 검사 안 함
+	Double	이중선
+	Draw Table	표 그리기
+	Edit Data	데이터 편집
+	Equation	수식
+	Find what:	찾을 내용:
+	First Column	첫 번째 열
+	First line	첫 줄
+	Font Color	글꼴 색
+	Font…	글꼴…
+	Footer	바닥글
+	Format Shape…	도형 서식…
+	Go to	이동
+	Gradient stops	그라데이션 중지점
+	Gridlines	눈금선
+	Header Row	머리글 행
+	Icons	아이콘
+	Indentation	들여쓰기
+	Ink to Shape	잉크를 도형으로 변환
+	Insert Above	위에 삽입
+	Insert Below	아래에 삽입
+	Insert Hyperlink	하이퍼링크 삽입
+	Insert Left	왼쪽에 삽입
+	Insert Right	오른쪽에 삽입
+	Insert Table	표 삽입
+	Insert Table…	표 삽입…
+	Insert\nAbove	위에\n삽입
+	Interface language:	인터페이스 언어:
+	Interface size	인터페이스 크기
+	Join the ArtCraft community on Discord	Discord에서 ArtCraft 커뮤니티에 참여하세요
+	Last Column	마지막 열
+	Line Spacing	줄 간격
+	Line Spacing Options…	줄 간격 옵션…
+	Lock aspect ratio	가로 세로 비율 고정
+	Mark as decorative	장식용으로 표시
+	Match case	대/소문자 구분
+	Measurement units:	측정 단위:
+	More Columns…	열 더 보기…
+	New Comment	새 댓글
+	New\nComment	새\n댓글
+	New\nWindow	새\n창
+	No contributor data was built into this copy.	이 빌드에는 기여자 정보가 포함되지 않았습니다.
+	No Glow	광채 없음
+	No model credits were built into this copy.	이 빌드에는 모델 크레딧이 포함되지 않았습니다.
+	Not saved yet	아직 저장되지 않음
+	Nudge	미세 이동
+	Number of columns:	열 수:
+	Number of rows:	행 수:
+	Numbering	번호 매기기
+	Paragraph…	단락…
+	Paste (⌘V)	붙여넣기(⌘V)
+	Paste Formatting	서식 붙여넣기
+	Paste Special…	선택하여 붙여넣기…
+	Picture	그림
+	Picture Border	그림 테두리
+	Picture Format	그림 서식
+	Picture Styles	그림 스타일
+	Pictures	그림
+	Post	게시
+	Preset gradients	미리 설정된 그라데이션
+	Promote	수준 올리기
+	Quick Access Toolbar	빠른 실행 도구 모음
+	Reflection	반사
+	Reject	거부
+	Remove from Quick Access Toolbar	빠른 실행 도구 모음에서 제거
+	Remove from Recent	최근 항목에서 제거
+	Reopen	다시 열기
+	Replace All	모두 바꾸기
+	Replace text as you type	입력할 때 텍스트 바꾸기
+	Replace with:	바꿀 내용:
+	Replace…	바꾸기…
+	Reset Picture	그림 재설정
+	Resolve	해결
+	Right-to-Left Text Direction	오른쪽에서 왼쪽 텍스트 방향
+	Rotate Left 90°	왼쪽으로 90° 회전
+	Rotate Right 90°	오른쪽으로 90° 회전
+	Rotate with shape	도형과 함께 회전
+	Scroll ribbon left	리본을 왼쪽으로 스크롤
+	Scroll ribbon right	리본을 오른쪽으로 스크롤
+	Search icons	아이콘 검색
+	Shading	음영
+	Shape Fill	도형 채우기
+	Shape Format	도형 서식
+	Shape Outline	도형 윤곽선
+	Show\nComments	메모\n표시
+	Single	한 줄
+	Small caps	작은 대문자
+	SmartArt Design	SmartArt 디자인
+	SmartArt Styles	SmartArt 스타일
+	Soft Edges	부드러운 가장자리
+	Spacing (pt):	간격 (pt):
+	Split Cells	셀 나누기
+	Standard Colors	표준 색
+	Table Design	표 디자인
+	Table Style Options	표 스타일 옵션
+	Table Styles	표 스타일
+	Tabs…	탭…
+	Text Box	텍스트 상자
+	Text Direction	텍스트 방향
+	Text Effects	텍스트 효과
+	Text Fill	텍스트 채우기
+	Text Highlight Color	텍스트 강조 색
+	Text Outline	텍스트 윤곽선
+	Text\nBox	텍스트\n상자
+	Theme Colors	테마 색
+	Themes	테마
+	Total Row	요약 행
+	Type Text	텍스트 입력
+	Volume	권
+	With:	다음으로:

@@ -1,0 +1,968 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 16:19:44 +0900
+Subject: [PATCH] =?UTF-8?q?feat(canvas-metrics):=20=ED=8F=AD=20=ED=91=9C?=
+ =?UTF-8?q?=EA=B0=80=20=EC=97=86=EB=8A=94=20=EA=B8=80=EA=BC=B4=EC=9D=98=20?=
+ =?UTF-8?q?=ED=95=9C=EA=B8=80=EC=9D=84=20=ED=99=94=EB=A9=B4=EC=9D=B4=20?=
+ =?UTF-8?q?=EA=B7=B8=EB=A6=AC=EB=8A=94=20=EA=B8=80=EA=BC=B4=EC=9D=98=20?=
+ =?UTF-8?q?=ED=8F=AD=EC=9C=BC=EB=A1=9C=20=EC=A1=B0=ED=8C=90=ED=95=9C?=
+ =?UTF-8?q?=EB=8B=A4?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+폭 표에 없는 글꼴은 숫자·영문·기호만 캔버스로 재고, 한글은 모두 1em 으로 보았다. 한글이 그보다
+좁은 글꼴(강원교육모두 0.80em, 강원교육튼튼 0.90em)에서는 저장된 줄이 칸보다 넓다고 계산되고,
+양쪽 정렬이 넘친 폭을 숫자와 공백에서 빼 `30초`의 3 과 0 이 겹쳤다.
+
+요청 묶음에 글꼴(이름·굵기·기울임)마다 하나씩 `hangulFaces` 를 더한다. 문서가 쓴 음절만 100px 로
+한 번 재고 em 으로 보관해, 크기·장평이 달라도 다시 묻지 않는다. 낱글자 요청의 상한(4096)을 쓰지
+않는다. 답은 `supplyCanvasHangulAdvances` 로 받아 낱글자 답과 한 번의 조판으로 올린다.
+
+- 호스트가 PC 에 없다고 답한 글꼴은 전과 같이 1em 이다. 이 호출을 모르는 호스트도 전과 같다.
+- 원본 HFT 글꼴, 한자, 전각 기호는 바꾸지 않는다.
+- 이미 잰 글꼴에 새 음절이 들어오면 그 글꼴의 가장 흔한 폭을 쓰고, 64 자가 쌓일 때만 다시 묻는다.
+  음절 하나를 칠 때마다 문서 전체를 다시 조판하지 않는다.
+- 인쇄용(portable) 조판과 저장 바이트는 그대로다.
+---
+ src/document_core/canvas_metric_requests.rs | 434 +++++++++++++++++++-
+ src/document_core/canvas_metrics.rs         |  50 ++-
+ src/document_core/mod.rs                    |   5 +-
+ src/renderer/layout/text_measurement.rs     |  20 +
+ src/renderer/supplemental_metrics.rs        | 104 ++++-
+ src/wasm_api/canvas_metrics.rs              |  32 ++
+ tests/common/passthrough_exemptions.rs      |   6 +
+ 7 files changed, 624 insertions(+), 27 deletions(-)
+
+diff --git a/src/document_core/canvas_metric_requests.rs b/src/document_core/canvas_metric_requests.rs
+index c293088b..31ea0bea 100644
+--- a/src/document_core/canvas_metric_requests.rs
++++ b/src/document_core/canvas_metric_requests.rs
+@@ -6,13 +6,15 @@ use crate::renderer::{
+     composer::compose_paragraph_for_metric_requests,
+     layout::{char_width_decisions_without_advances, resolved_to_text_style},
+     supplemental_metrics::{
+-        accepts_prepared_glyph_advance, MetricContext, MetricError, SupplementalMetric,
++        accepts_prepared_glyph_advance, hangul_face_slot, is_prepared_hangul, HangulFaceKey,
++        MetricContext, MetricError, SupplementalMetric, HANGUL_REFERENCE_PX, MAX_HANGUL_FACES,
+         MAX_SUPPLEMENTAL_ENTRIES, MAX_SUPPLEMENTAL_KEY_BYTES,
+     },
+     TextStyle,
+ };
+ use serde::{Deserialize, Serialize};
+-use std::collections::{BTreeMap, HashMap, HashSet};
++use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
++use std::sync::Arc;
+ use unicode_segmentation::UnicodeSegmentation;
+ 
+ #[derive(Debug, Clone, Serialize)]
+@@ -26,7 +28,37 @@ pub struct CanvasMetricRequest {
+ pub struct CanvasMetricBatch {
+     pub revision: u64,
+     pub requests: Vec<CanvasMetricRequest>,
++    /// 폭을 모르는 글꼴마다 하나. 이 목록을 모르는 호스트는 지나쳐도 된다(전각 추정 유지).
++    #[serde(skip_serializing_if = "Vec::is_empty")]
++    pub hangul_faces: Vec<CanvasHangulFaceRequest>,
++    /// 앞서 잰 한글 폭이 있다. 낱글자 요청이 비어도 화면 조판을 켜 두어야 한다.
++    #[serde(skip_serializing_if = "std::ops::Not::not")]
++    pub hangul_prepared: bool,
+ }
++
++/// 글꼴 하나의 한글 전진폭 요청. `text`의 글자를 `font`로 하나씩 잰다.
++#[derive(Debug, Clone, Serialize)]
++pub struct CanvasHangulFaceRequest {
++    pub id: usize,
++    /// 문서가 적은 글꼴 이름. 호스트는 이 글꼴이 PC 에 실제로 있을 때만 잰다.
++    pub family: String,
++    pub font: String,
++    pub text: String,
++}
++
++/// `advances`가 없으면 그 글꼴이 PC 에 없다는 뜻이다. 대체 글꼴의 폭은 원본의 폭이 아니다.
++#[derive(Debug, Deserialize)]
++#[serde(rename_all = "camelCase", deny_unknown_fields)]
++pub struct CanvasHangulFaceReply {
++    pub id: usize,
++    #[serde(default)]
++    pub advances: Option<Vec<f64>>,
++}
++
++/// 이미 잰 글꼴에서 새 음절이 이만큼 쌓여야 다시 묻는다. 그 전에는 그 글꼴의 흔한 폭을
++/// 쓴다. 음절 하나를 칠 때마다 문서 전체를 다시 조판하지 않기 위해서다.
++const HANGUL_REFRESH_SYLLABLES: usize = 64;
++
+ #[derive(Debug, Deserialize)]
+ #[serde(rename_all = "camelCase", deny_unknown_fields)]
+ pub struct CanvasMetricReply {
+@@ -42,6 +74,26 @@ pub(super) struct PendingCanvasRequests {
+     revision: u64,
+     source: (u64, Vec<u64>, u64),
+     entries: BTreeMap<String, (CanvasMetricRequest, TextStyle)>,
++    hangul: Vec<(HangulFaceKey, CanvasHangulFaceRequest, CanvasTextFont)>,
++    hangul_replies: Option<Vec<CanvasHangulFaceReply>>,
++}
++
++/// 한 문단이 폭을 묻는 것: 낱글자와, 글꼴별로 쓰인 한글.
++#[derive(Default, Clone)]
++struct ParagraphRequests {
++    entries: Vec<(CanvasMetricRequest, TextStyle)>,
++    hangul: Vec<(HangulFaceKey, Arc<(TextStyle, BTreeSet<char>)>)>,
++}
++
++/// 크기·장평·첨자를 뺀 글꼴 자체의 폭을 재는 스타일.
++fn hangul_reference_style(style: &TextStyle) -> TextStyle {
++    let mut reference = style.clone();
++    reference.font_size = HANGUL_REFERENCE_PX;
++    reference.print_ink_font_size = None;
++    reference.ratio = 1.0;
++    reference.superscript = false;
++    reference.subscript = false;
++    reference
+ }
+ 
+ const MAX_CACHED_PLAIN_PARAGRAPHS: usize = 8192;
+@@ -49,7 +101,7 @@ const MAX_CACHED_PLAIN_PARAGRAPHS: usize = 8192;
+ #[derive(Default)]
+ pub(super) struct CanvasMetricRequestCache {
+     source_key: Option<(u64, u64)>,
+-    plain_paragraphs: HashMap<(u64, u64), Vec<(CanvasMetricRequest, TextStyle)>>,
++    plain_paragraphs: HashMap<(u64, u64), ParagraphRequests>,
+ }
+ 
+ impl CanvasMetricRequestCache {
+@@ -175,6 +227,7 @@ struct Collector<'a> {
+     core: &'a DocumentCore,
+     cache: &'a mut CanvasMetricRequestCache,
+     entries: BTreeMap<String, (CanvasMetricRequest, TextStyle)>,
++    hangul: BTreeMap<HangulFaceKey, (TextStyle, BTreeSet<char>)>,
+     work: usize,
+     bytes: usize,
+ }
+@@ -211,11 +264,32 @@ impl Collector<'_> {
+         Ok(())
+     }
+ 
++    fn merge_hangul(&mut self, faces: &[(HangulFaceKey, Arc<(TextStyle, BTreeSet<char>)>)]) {
++        for (key, face) in faces {
++            if let Some((_, text)) = self.hangul.get_mut(key) {
++                text.extend(&face.1);
++            } else if self.hangul.len() < MAX_HANGUL_FACES {
++                self.hangul
++                    .insert(key.clone(), (face.0.clone(), face.1.clone()));
++            }
++        }
++    }
++
++    fn merge_paragraph(&mut self, requests: ParagraphRequests) -> Result<(), MetricError> {
++        self.merge_hangul(&requests.hangul);
++        for (request, style) in requests.entries {
++            self.merge_entry(request, style)?;
++        }
++        Ok(())
++    }
++
+     fn collect_paragraph_own_entries(
+         &self,
+         para: &Paragraph,
+-    ) -> Result<Vec<(CanvasMetricRequest, TextStyle)>, MetricError> {
++    ) -> Result<ParagraphRequests, MetricError> {
+         let mut local_entries = Vec::new();
++        let mut local_hangul: BTreeMap<HangulFaceKey, (TextStyle, BTreeSet<char>)> =
++            BTreeMap::new();
+         let mut local_seen = HashSet::new();
+         let mut local_bytes = 0usize;
+         for line in compose_paragraph_for_metric_requests(para).lines {
+@@ -232,12 +306,21 @@ impl Collector<'_> {
+                 style.supplemental_metrics = None;
+                 // only a tab's decision needs the advances, and a tab is never asked for
+                 let decisions = char_width_decisions_without_advances(&run.text, &style);
++                let mut run_hangul = BTreeSet::new();
+                 let mut index = 0;
+                 for cluster in run.text.graphemes(true) {
+                     let count = cluster.chars().count();
+                     let decision = &decisions[index];
+                     index += count;
+                     let ch = cluster.chars().next().unwrap();
++                    if count == 1
++                        && decision.width_source == "heuristicFullwidth"
++                        && is_prepared_hangul(ch)
++                        && !style.source_font_is_hft
++                    {
++                        run_hangul.insert(ch);
++                        continue;
++                    }
+                     if count != 1
+                         || !accepts_prepared_glyph_advance(decision.width_source)
+                         || decision.dash_leader
+@@ -279,9 +362,27 @@ impl Collector<'_> {
+                         style.clone(),
+                     ));
+                 }
++                if !run_hangul.is_empty() && !style.font_family.trim().is_empty() {
++                    let key = HangulFaceKey {
++                        family: style.font_family.clone(),
++                        bold: style.bold,
++                        italic: style.italic,
++                    };
++                    local_hangul
++                        .entry(key)
++                        .or_insert_with(|| (hangul_reference_style(&style), BTreeSet::new()))
++                        .1
++                        .extend(run_hangul);
++                }
+             }
+         }
+-        Ok(local_entries)
++        Ok(ParagraphRequests {
++            entries: local_entries,
++            hangul: local_hangul
++                .into_iter()
++                .map(|(key, face)| (key, Arc::new(face)))
++                .collect(),
++        })
+     }
+ 
+     fn paragraphs(&mut self, paragraphs: &[Paragraph], depth: usize) -> Result<(), MetricError> {
+@@ -289,26 +390,20 @@ impl Collector<'_> {
+             self.budget(1 + para.text.len() + para.controls.len(), depth)?;
+             if let Some(fingerprint) = plain_paragraph_metric_fingerprint(para) {
+                 if let Some(cached) = self.cache.plain_paragraphs.get(&fingerprint) {
+-                    if !cached.is_empty() {
+-                        let cached_entries = cached.clone();
+-                        for (request, style) in cached_entries {
+-                            self.merge_entry(request, style)?;
+-                        }
++                    if !cached.entries.is_empty() || !cached.hangul.is_empty() {
++                        let cached = cached.clone();
++                        self.merge_paragraph(cached)?;
+                     }
+                 } else {
+                     let own_entries = self.collect_paragraph_own_entries(para)?;
+-                    for (request, style) in &own_entries {
+-                        self.merge_entry(request.clone(), style.clone())?;
+-                    }
++                    self.merge_paragraph(own_entries.clone())?;
+                     if self.cache.plain_paragraphs.len() < MAX_CACHED_PLAIN_PARAGRAPHS {
+                         self.cache.plain_paragraphs.insert(fingerprint, own_entries);
+                     }
+                 }
+             } else {
+                 let own_entries = self.collect_paragraph_own_entries(para)?;
+-                for (request, style) in own_entries {
+-                    self.merge_entry(request, style)?;
+-                }
++                self.merge_paragraph(own_entries)?;
+             }
+             for control in &para.controls {
+                 match control {
+@@ -382,6 +477,7 @@ impl DocumentCore {
+                 core: self,
+                 cache: &mut cache,
+                 entries: BTreeMap::new(),
++                hangul: BTreeMap::new(),
+                 work: 0,
+                 bytes: 0,
+             };
+@@ -401,10 +497,10 @@ impl DocumentCore {
+                     break;
+                 }
+             }
+-            result.map(|()| collector.entries)
++            result.map(|()| (collector.entries, collector.hangul))
+         };
+         self.canvas_metrics.as_mut().unwrap().request_cache = cache;
+-        let entries = collect_result?;
++        let (entries, hangul) = collect_result?;
+         let requests = entries.values().map(|(r, _)| r.clone()).collect();
+         let source = self.canvas_metric_source_revision();
+         let session = self.canvas_metrics.as_mut().unwrap();
+@@ -413,13 +509,90 @@ impl DocumentCore {
+             .checked_add(1)
+             .ok_or(MetricError::LimitExceeded)?;
+         let revision = session.next_request;
+-        self.canvas_metrics.as_mut().unwrap().pending = Some(PendingCanvasRequests {
++        let mut pending_hangul = Vec::new();
++        for (key, (style, used)) in hangul {
++            if session.absent_hangul_faces.contains(&key) {
++                continue;
++            }
++            let text = session.unmeasured_hangul(&key, &used);
++            let wanted = if session.knows_hangul_face(&key) {
++                text.chars().count() >= HANGUL_REFRESH_SYLLABLES
++            } else {
++                !text.is_empty()
++            };
++            if !wanted {
++                continue;
++            }
++            let font = CanvasTextFont::for_positioned_text(&style, 0.0);
++            let request = CanvasHangulFaceRequest {
++                id: pending_hangul.len(),
++                family: crate::renderer::style_resolver::primary_font_name(&key.family).to_owned(),
++                font: font.descriptor().to_owned(),
++                text,
++            };
++            pending_hangul.push((key, request, font));
++        }
++        let hangul_faces = pending_hangul.iter().map(|(_, r, _)| r.clone()).collect();
++        let hangul_prepared = !session.hangul_faces().is_empty();
++        session.pending = Some(PendingCanvasRequests {
+             context,
+             revision,
+             source,
+             entries,
++            hangul: pending_hangul,
++            hangul_replies: None,
+         });
+-        Ok(CanvasMetricBatch { revision, requests })
++        Ok(CanvasMetricBatch {
++            revision,
++            requests,
++            hangul_faces,
++            hangul_prepared,
++        })
++    }
++
++    /// 낱글자 답보다 먼저 부른다. 여기서는 확인해 두기만 하고, 두 답을 한 번의 조판으로 올린다.
++    /// 부르지 않으면 한글은 앞서 잰 폭(없으면 전각 추정)을 그대로 쓴다.
++    pub fn supply_canvas_hangul_advances(
++        &mut self,
++        context: MetricContext,
++        revision: u64,
++        replies: Vec<CanvasHangulFaceReply>,
++    ) -> Result<(), MetricError> {
++        if self.batch_mode {
++            return Err(MetricError::EditInProgress);
++        }
++        let source = self.canvas_metric_source_revision();
++        let pending = self
++            .canvas_metrics
++            .as_mut()
++            .and_then(|s| s.pending.as_mut())
++            .ok_or(MetricError::ContextMismatch)?;
++        if pending.context != context
++            || pending.revision != revision
++            || pending.source != source
++            || replies.len() != pending.hangul.len()
++        {
++            return Err(MetricError::ContextMismatch);
++        }
++        let mut seen = BTreeSet::new();
++        for reply in &replies {
++            if !seen.insert(reply.id) {
++                return Err(MetricError::DuplicateKey);
++            }
++            let (_, request, _) = pending
++                .hangul
++                .get(reply.id)
++                .ok_or(MetricError::ContextMismatch)?;
++            if reply
++                .advances
++                .as_ref()
++                .is_some_and(|a| a.len() != request.text.chars().count())
++            {
++                return Err(MetricError::ContextMismatch);
++            }
++        }
++        pending.hangul_replies = Some(replies);
++        Ok(())
+     }
+ 
+     pub fn register_canvas_metric_replies(
+@@ -466,8 +639,36 @@ impl DocumentCore {
+                 reply.measured_advance_px,
+             )?);
+         }
+-        let changed = self.register_canvas_metrics(context, entries)?;
+-        self.canvas_metrics.as_mut().unwrap().pending = None;
++        let session = self.canvas_metrics.as_ref().unwrap();
++        let mut hangul = session.hangul_faces();
++        let mut absent = Vec::new();
++        for reply in pending.hangul_replies.iter().flatten() {
++            let (key, request, font) = &pending.hangul[reply.id];
++            let Some(advances) = &reply.advances else {
++                absent.push(key.clone());
++                continue;
++            };
++            let measured = request
++                .text
++                .chars()
++                .zip(advances)
++                .map(|(ch, px)| {
++                    let natural = font
++                        .natural_advance(*px)
++                        .ok_or(MetricError::InvalidAdvance)?;
++                    Ok((ch, natural / HANGUL_REFERENCE_PX))
++                })
++                .collect::<Result<Vec<_>, MetricError>>()?;
++            Arc::make_mut(&mut hangul)
++                .entry(key.family.clone())
++                .or_default()[hangul_face_slot(key.bold, key.italic)]
++            .get_or_insert_with(Default::default)
++            .merge(measured)?;
++        }
++        let changed = self.register_canvas_metrics_with_hangul(context, entries, hangul)?;
++        let session = self.canvas_metrics.as_mut().unwrap();
++        session.absent_hangul_faces.extend(absent);
++        session.pending = None;
+         Ok(changed)
+     }
+ 
+@@ -479,3 +680,192 @@ impl DocumentCore {
+         )
+     }
+ }
++
++#[cfg(test)]
++mod hangul_face_tests {
++    use super::*;
++    use crate::renderer::supplemental_metrics::MetricBackend;
++
++    const FACE: &str = "Ieum No Such Font";
++    const PX: f64 = 80.0;
++
++    fn context(fonts: u64) -> MetricContext {
++        MetricContext {
++            document_generation: 1,
++            font_generation: fonts,
++            backend: MetricBackend::Canvas2d,
++        }
++    }
++
++    /// `text` 한 문단. 폭 표에도 PC 에도 없는 글꼴이고, 뒤 절반은 크기가 다르다.
++    fn core(text: &str) -> DocumentCore {
++        let mut core = DocumentCore::new_empty();
++        core.create_blank_document_native().unwrap();
++        core.insert_text_native(0, 0, 0, text).unwrap();
++        let ids: Vec<i32> = (0..7)
++            .map(|lang| core.find_or_create_font_id_for_lang(lang, FACE))
++            .collect();
++        let count = text.chars().count();
++        for (start, end, size) in [(0, count / 2, 1000), (count / 2, count, 1600)] {
++            let props = serde_json::json!({ "fontIds": ids, "fontSize": size }).to_string();
++            core.apply_char_format_native(0, 0, start, end, &props)
++                .unwrap();
++        }
++        core
++    }
++
++    fn answer(
++        core: &mut DocumentCore,
++        fonts: u64,
++        batch: &CanvasMetricBatch,
++        width: impl Fn(char) -> Option<f64>,
++    ) -> Result<bool, MetricError> {
++        let faces = batch
++            .hangul_faces
++            .iter()
++            .map(|face| CanvasHangulFaceReply {
++                id: face.id,
++                advances: face.text.chars().map(&width).collect(),
++            })
++            .collect();
++        core.supply_canvas_hangul_advances(context(fonts), batch.revision, faces)?;
++        let replies = batch
++            .requests
++            .iter()
++            .map(|r| CanvasMetricReply {
++                key: r.key.clone(),
++                cluster: r.cluster.clone(),
++                font: r.font.clone(),
++                resolved_font: r.font.clone(),
++                measured_advance_px: 6.0,
++            })
++            .collect();
++        let changed =
++            core.register_canvas_metric_replies(context(fonts), batch.revision, replies)?;
++        core.select_canvas_metrics(true)?;
++        Ok(changed)
++    }
++
++    /// 첫 줄 글자의 (전진폭 / 글자 크기).
++    fn ems(core: &DocumentCore) -> Vec<(char, f64)> {
++        let layout: serde_json::Value =
++            serde_json::from_str(&core.get_page_text_layout_native(0).unwrap()).unwrap();
++        let mut out = Vec::new();
++        for run in layout["runs"].as_array().unwrap() {
++            let x: Vec<f64> = run["charX"]
++                .as_array()
++                .unwrap()
++                .iter()
++                .map(|v| v.as_f64().unwrap())
++                .collect();
++            let size = run["fontSize"].as_f64().unwrap();
++            for (i, ch) in run["text"].as_str().unwrap().chars().enumerate() {
++                out.push((ch, (x[i + 1] - x[i]) / size));
++            }
++        }
++        out
++    }
++
++    fn em_of(core: &DocumentCore, ch: char) -> f64 {
++        ems(core).into_iter().find(|(c, _)| *c == ch).unwrap().1
++    }
++
++    #[test]
++    fn one_request_per_face_whatever_the_size_and_none_per_syllable() {
++        let mut core = core("30초가나 다라마50");
++        let batch = core.collect_canvas_metric_requests(context(1)).unwrap();
++        assert_eq!(batch.hangul_faces.len(), 1);
++        assert_eq!(batch.hangul_faces[0].family, FACE);
++        assert_eq!(batch.hangul_faces[0].text, "가나다라마초");
++        assert!(batch.hangul_faces[0].font.contains("100.000px"));
++        assert!(!batch.hangul_prepared);
++        assert!(batch.requests.iter().all(|r| r.cluster.is_ascii()));
++    }
++
++    #[test]
++    fn measured_face_replaces_the_one_em_guess_at_every_size() {
++        let mut core = core("가나가가 다라마");
++        assert!((em_of(&core, '가') - 1.0).abs() < 0.02);
++        let before = format!("{:?}", core.document());
++        let batch = core.collect_canvas_metric_requests(context(1)).unwrap();
++        answer(&mut core, 1, &batch, |ch| {
++            Some(if ch == '나' { 70.0 } else { PX })
++        })
++        .unwrap();
++        for (ch, em) in ems(&core) {
++            match ch {
++                ' ' => {}
++                '나' => assert!((em - 0.70).abs() < 0.02, "{ch} {em}"),
++                _ => assert!((em - 0.80).abs() < 0.02, "{ch} {em}"),
++            }
++        }
++        assert_eq!(before, format!("{:?}", core.document()));
++        // 이미 잰 글꼴은 다시 묻지 않지만, 화면 폭은 켜 두라고 알린다.
++        let again = core.collect_canvas_metric_requests(context(1)).unwrap();
++        assert!(again.hangul_faces.is_empty() && again.hangul_prepared);
++        // 인쇄용(portable) 조판은 전각 추정으로 돌아간다.
++        core.select_canvas_metrics(false).unwrap();
++        assert!((em_of(&core, '가') - 1.0).abs() < 0.02);
++    }
++
++    #[test]
++    fn missing_face_keeps_the_guess_until_the_fonts_change() {
++        let mut core = core("가나 다라");
++        let batch = core.collect_canvas_metric_requests(context(1)).unwrap();
++        answer(&mut core, 1, &batch, |_| None).unwrap();
++        assert!((em_of(&core, '가') - 1.0).abs() < 0.02);
++        let again = core.collect_canvas_metric_requests(context(1)).unwrap();
++        assert!(again.hangul_faces.is_empty() && !again.hangul_prepared);
++        let fresh = core.collect_canvas_metric_requests(context(2)).unwrap();
++        assert_eq!(fresh.hangul_faces.len(), 1);
++    }
++
++    #[test]
++    fn new_syllables_use_the_common_width_and_are_asked_for_in_bulk() {
++        let mut core = core("가나다 라마바");
++        let batch = core.collect_canvas_metric_requests(context(1)).unwrap();
++        answer(&mut core, 1, &batch, |ch| {
++            Some(if ch == '나' { 70.0 } else { PX })
++        })
++        .unwrap();
++        core.insert_text_native(0, 0, 1, "힣").unwrap();
++        assert!((em_of(&core, '힣') - 0.80).abs() < 0.02);
++        let typed = core.collect_canvas_metric_requests(context(1)).unwrap();
++        assert!(typed.hangul_faces.is_empty());
++        let many: String = (0..HANGUL_REFRESH_SYLLABLES as u32)
++            .map(|i| char::from_u32(0xB000 + i).unwrap())
++            .collect();
++        core.insert_text_native(0, 0, 1, &many).unwrap();
++        let bulk = core.collect_canvas_metric_requests(context(1)).unwrap();
++        assert_eq!(bulk.hangul_faces.len(), 1);
++        assert!(bulk.hangul_faces[0].text.contains('힣'));
++        assert!(!bulk.hangul_faces[0].text.contains('가'));
++        answer(&mut core, 1, &bulk, |_| Some(90.0)).unwrap();
++        assert!((em_of(&core, '힣') - 0.90).abs() < 0.02);
++        assert!((em_of(&core, '나') - 0.70).abs() < 0.02);
++    }
++
++    #[test]
++    fn bad_answers_are_refused_and_change_nothing() {
++        let mut core = core("가나 다라");
++        let batch = core.collect_canvas_metric_requests(context(1)).unwrap();
++        let reply = |id, advances| CanvasHangulFaceReply { id, advances };
++        for bad in [
++            vec![],
++            vec![reply(1, None)],
++            vec![reply(0, Some(vec![PX]))],
++            vec![reply(0, None), reply(0, None)],
++        ] {
++            assert!(core
++                .supply_canvas_hangul_advances(context(1), batch.revision, bad)
++                .is_err());
++        }
++        assert!(answer(&mut core, 1, &batch, |_| Some(0.0)).is_err());
++        assert!((em_of(&core, '가') - 1.0).abs() < 0.02);
++        // 한글 답을 내지 않는 호스트도 전과 같이 동작한다.
++        let batch = core.collect_canvas_metric_requests(context(1)).unwrap();
++        core.register_canvas_metric_replies(context(1), batch.revision, vec![])
++            .unwrap();
++        assert!((em_of(&core, '가') - 1.0).abs() < 0.02);
++    }
++}
+diff --git a/src/document_core/canvas_metrics.rs b/src/document_core/canvas_metrics.rs
+index 32c375ad..acb59688 100644
+--- a/src/document_core/canvas_metrics.rs
++++ b/src/document_core/canvas_metrics.rs
+@@ -1,11 +1,12 @@
+ //! Backend-bound metric ownership. Font data is render state, never document IR.
+ 
++use std::collections::BTreeSet;
+ use std::sync::Arc;
+ 
+ use crate::error::HwpError;
+ use crate::renderer::supplemental_metrics::{
+-    MetricBackend, MetricContext, MetricError, SupplementalMetric, SupplementalMetricSnapshot,
+-    SupplementalMetricStore,
++    hangul_face_slot, HangulFaceKey, HangulFaces, MetricBackend, MetricContext, MetricError,
++    SupplementalMetric, SupplementalMetricSnapshot, SupplementalMetricStore,
+ };
+ 
+ use super::DocumentCore;
+@@ -17,6 +18,8 @@ pub(crate) struct CanvasMetricSession {
+     pub(super) pending: Option<super::canvas_metric_requests::PendingCanvasRequests>,
+     pub(super) next_request: u64,
+     pub(super) request_cache: super::canvas_metric_requests::CanvasMetricRequestCache,
++    /// 호스트가 이 PC 에 없다고 답한 글꼴. 같은 글꼴 세대에서는 다시 묻지 않는다.
++    pub(super) absent_hangul_faces: BTreeSet<HangulFaceKey>,
+ }
+ 
+ impl CanvasMetricSession {
+@@ -24,6 +27,30 @@ impl CanvasMetricSession {
+         self.enabled.then(|| self.store.snapshot()).flatten()
+     }
+ 
++    pub(super) fn hangul_faces(&self) -> Arc<HangulFaces> {
++        self.store.hangul_faces().cloned().unwrap_or_default()
++    }
++
++    /// 이 글꼴에서 아직 재지 않은 음절. 글꼴 자체를 재지 않았으면 전부다.
++    pub(super) fn unmeasured_hangul(&self, face: &HangulFaceKey, text: &BTreeSet<char>) -> String {
++        let known = self
++            .store
++            .hangul_faces()
++            .and_then(|faces| faces.get(face.family.as_str()))
++            .and_then(|slots| slots[hangul_face_slot(face.bold, face.italic)].as_ref());
++        match known {
++            Some(advances) => text.iter().filter(|ch| !advances.contains(**ch)).collect(),
++            None => text.iter().collect(),
++        }
++    }
++
++    pub(super) fn knows_hangul_face(&self, face: &HangulFaceKey) -> bool {
++        self.store
++            .hangul_faces()
++            .and_then(|faces| faces.get(face.family.as_str()))
++            .is_some_and(|slots| slots[hangul_face_slot(face.bold, face.italic)].is_some())
++    }
++
+     pub(crate) fn invalidate_request_cache(&mut self) {
+         self.request_cache.clear();
+     }
+@@ -57,6 +84,7 @@ impl DocumentCore {
+             pending: None,
+             next_request: 0,
+             request_cache: Default::default(),
++            absent_hangul_faces: BTreeSet::new(),
+         }); // dropping the old owner invalidates retained TextStyles too
+         self.styles.supplemental_metrics = None;
+         if was_active {
+@@ -71,6 +99,20 @@ impl DocumentCore {
+         &mut self,
+         context: MetricContext,
+         entries: Vec<SupplementalMetric>,
++    ) -> Result<bool, MetricError> {
++        let hangul = self
++            .canvas_metrics
++            .as_ref()
++            .map(CanvasMetricSession::hangul_faces)
++            .unwrap_or_default();
++        self.register_canvas_metrics_with_hangul(context, entries, hangul)
++    }
++
++    pub(super) fn register_canvas_metrics_with_hangul(
++        &mut self,
++        context: MetricContext,
++        entries: Vec<SupplementalMetric>,
++        hangul: Arc<HangulFaces>,
+     ) -> Result<bool, MetricError> {
+         if self.batch_mode {
+             return Err(MetricError::EditInProgress);
+@@ -80,7 +122,9 @@ impl DocumentCore {
+             .as_mut()
+             .ok_or(MetricError::ContextMismatch)?;
+         let before = session.store.snapshot();
+-        session.store.replace(context, entries)?;
++        session
++            .store
++            .replace_with_hangul(context, entries, hangul)?;
+         let after = session.store.snapshot();
+         let changed = match (&before, &after) {
+             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+diff --git a/src/document_core/mod.rs b/src/document_core/mod.rs
+index be4af4b2..8f3d4994 100644
+--- a/src/document_core/mod.rs
++++ b/src/document_core/mod.rs
+@@ -35,7 +35,10 @@ mod loaded_frame_restore;
+ mod table_reflow_owners;
+ mod column_starts;
+ mod tac_host_rows;
+-pub use canvas_metric_requests::{CanvasMetricBatch, CanvasMetricReply, CanvasMetricRequest};
++pub use canvas_metric_requests::{
++    CanvasHangulFaceReply, CanvasHangulFaceRequest, CanvasMetricBatch, CanvasMetricReply,
++    CanvasMetricRequest,
++};
+ pub use host_font_environment::{
+     DeclaredFontFallbackRequest, ObservedFontFallback, ObservedFontSource,
+ };
+diff --git a/src/renderer/layout/text_measurement.rs b/src/renderer/layout/text_measurement.rs
+index 04388da7..83be1aab 100644
+--- a/src/renderer/layout/text_measurement.rs
++++ b/src/renderer/layout/text_measurement.rs
+@@ -2668,12 +2668,32 @@ fn char_width_decision_with_hft_tracking<'a>(
+     } else {
+         None
+     };
++    // 폭 표가 없는 글꼴의 한글은 1em 추정 대신 화면이 실제로 그리는 글꼴의 폭을 쓴다.
++    // 추정이 실제보다 넓으면 양쪽 정렬이 그 차이를 숫자와 공백에서 빼 글자가 겹친다.
++    // 원본 HFT 의 한글은 표시용 글꼴과 별개의 전각 계약이라 바꾸지 않는다.
++    let hangul_advance = if allow_supplemental
++        && width_source == "heuristicFullwidth"
++        && cluster_len[i] <= 1
++        && latin.is_none()
++        && !style.source_font_is_hft
++        && c == chars[i]
++    {
++        style
++            .supplemental_metrics
++            .as_ref()
++            .and_then(|snapshot| snapshot.hangul_advance_em(style, c))
++    } else {
++        None
++    };
+     let (base_width_raw, width_source) = if let Some(em) = otf_advance {
+         em_exact = Some(em);
+         (font_size * em, "nativeOtf")
+     } else if let Some(em) = ttf_advance {
+         em_exact = Some(em);
+         (font_size * em, "nativeTrueType")
++    } else if let Some(em) = hangul_advance {
++        em_exact = Some(em);
++        (font_size * em, "supplementalHangulFace")
+     } else {
+         (base_width_raw, width_source)
+     };
+diff --git a/src/renderer/supplemental_metrics.rs b/src/renderer/supplemental_metrics.rs
+index cfb90213..4ccac86d 100644
+--- a/src/renderer/supplemental_metrics.rs
++++ b/src/renderer/supplemental_metrics.rs
+@@ -24,6 +24,78 @@ pub(crate) fn accepts_prepared_glyph_advance(width_source: &str) -> bool {
+     )
+ }
+ 
++/// 폭 표가 없는 글꼴에서 글꼴별 전진폭으로 대신할 수 있는 한글. 낱글자로만 쓰이는
++/// 완성형 음절과 호환 자모뿐이다. 한자·전각 기호는 글꼴이 갖지 않을 때가 많아 넣지 않는다.
++pub(crate) fn is_prepared_hangul(ch: char) -> bool {
++    matches!(ch, '\u{AC00}'..='\u{D7A3}' | '\u{3131}'..='\u{3163}')
++}
++
++/// 한 문서가 준비할 수 있는 (글꼴, 굵기, 기울임) 수. 넘는 글꼴은 전각 추정을 그대로 쓴다.
++pub const MAX_HANGUL_FACES: usize = 256;
++/// 글꼴 하나의 전진폭을 재는 CSS 크기(px). 전진폭은 em 비율로만 보관한다.
++pub(crate) const HANGUL_REFERENCE_PX: f64 = 100.0;
++
++/// (글꼴 이름, 굵게, 기울임). 크기·장평은 조판이 나중에 곱하므로 구분하지 않는다.
++#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
++pub(crate) struct HangulFaceKey {
++    pub family: String,
++    pub bold: bool,
++    pub italic: bool,
++}
++
++/// 화면이 실제로 그리는 글꼴 하나의 한글 전진폭(em).
++#[derive(Debug, Clone, PartialEq, Default)]
++pub(crate) struct HangulFaceAdvances {
++    advances: BTreeMap<char, f64>,
++    /// 재지 않은 음절이 쓰는, 이 글꼴에서 가장 흔한 전진폭.
++    common: f64,
++}
++
++impl HangulFaceAdvances {
++    pub(crate) fn merge(
++        &mut self,
++        measured: impl IntoIterator<Item = (char, f64)>,
++    ) -> Result<(), MetricError> {
++        for (ch, em) in measured {
++            if !is_prepared_hangul(ch) {
++                return Err(MetricError::UnsupportedCluster);
++            }
++            // 0 이나 2em 을 넘는 한글 전진폭은 글꼴의 값이 아니라 측정 실패다.
++            if !em.is_finite() || em <= 0.0 || em > 2.0 {
++                return Err(MetricError::InvalidAdvance);
++            }
++            self.advances.insert(ch, em);
++        }
++        let mut counts: BTreeMap<u64, usize> = BTreeMap::new();
++        for em in self.advances.values() {
++            *counts.entry(em.to_bits()).or_default() += 1;
++        }
++        // 양수 f64 의 비트 순서는 값의 순서다. 동수면 좁은 쪽으로 정해 결과를 고정한다.
++        let mut best = (0usize, 0u64);
++        for (bits, count) in counts {
++            if count > best.0 {
++                best = (count, bits);
++            }
++        }
++        self.common = f64::from_bits(best.1);
++        Ok(())
++    }
++
++    pub(crate) fn contains(&self, ch: char) -> bool {
++        self.advances.contains_key(&ch)
++    }
++
++    fn em(&self, ch: char) -> f64 {
++        self.advances.get(&ch).copied().unwrap_or(self.common)
++    }
++}
++
++pub(crate) type HangulFaces = BTreeMap<String, [Option<HangulFaceAdvances>; 4]>;
++
++pub(crate) fn hangul_face_slot(bold: bool, italic: bool) -> usize {
++    usize::from(bold) | usize::from(italic) << 1
++}
++
+ pub const MAX_SUPPLEMENTAL_ENTRIES: usize = 4096;
+ pub const MAX_SUPPLEMENTAL_KEY_BYTES: usize = 4 * 1024 * 1024;
+ const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
+@@ -285,6 +357,7 @@ pub struct SupplementalMetricSnapshot {
+     context: MetricContext,
+     active: AtomicBool,
+     families: BTreeMap<String, BTreeMap<StyleKey, SupplementalMetric>>,
++    hangul: Arc<HangulFaces>,
+ }
+ 
+ impl PartialEq for SupplementalMetricSnapshot {
+@@ -321,6 +394,16 @@ impl SupplementalMetricSnapshot {
+             character,
+         ))
+     }
++
++    /// 글꼴별로 잰 한글 전진폭(em). 이 글꼴을 재지 못했으면 `None` — 전각 추정을 쓴다.
++    pub(crate) fn hangul_advance_em(&self, style: &TextStyle, character: char) -> Option<f64> {
++        if !is_prepared_hangul(character) || !self.is_active() {
++            return None;
++        }
++        self.hangul.get(style.font_family.as_str())?[hangul_face_slot(style.bold, style.italic)]
++            .as_ref()
++            .map(|face| face.em(character))
++    }
+ }
+ 
+ /// Single-session owner. Failed batches leave the previous snapshot intact.
+@@ -347,6 +430,24 @@ impl SupplementalMetricStore {
+         &mut self,
+         context: MetricContext,
+         entries: Vec<SupplementalMetric>,
++    ) -> Result<(), MetricError> {
++        let hangul = self
++            .snapshot
++            .as_ref()
++            .map(|old| Arc::clone(&old.hangul))
++            .unwrap_or_default();
++        self.replace_with_hangul(context, entries, hangul)
++    }
++
++    pub(crate) fn hangul_faces(&self) -> Option<&Arc<HangulFaces>> {
++        self.snapshot.as_ref().map(|snapshot| &snapshot.hangul)
++    }
++
++    pub(crate) fn replace_with_hangul(
++        &mut self,
++        context: MetricContext,
++        entries: Vec<SupplementalMetric>,
++        hangul: Arc<HangulFaces>,
+     ) -> Result<(), MetricError> {
+         if context != self.context {
+             return Err(MetricError::ContextMismatch);
+@@ -393,7 +494,7 @@ impl SupplementalMetricStore {
+         if self
+             .snapshot
+             .as_ref()
+-            .is_some_and(|old| old.families == families)
++            .is_some_and(|old| old.families == families && old.hangul == hangul)
+         {
+             return Ok(());
+         }
+@@ -402,6 +503,7 @@ impl SupplementalMetricStore {
+             context,
+             active: AtomicBool::new(true),
+             families,
++            hangul,
+         }));
+         Ok(())
+     }
+diff --git a/src/wasm_api/canvas_metrics.rs b/src/wasm_api/canvas_metrics.rs
+index 59af3ebd..d1a24edf 100644
+--- a/src/wasm_api/canvas_metrics.rs
++++ b/src/wasm_api/canvas_metrics.rs
+@@ -50,6 +50,38 @@ impl HwpDocument {
+         .map_err(|e| JsValue::from_str(&format!("Canvas metrics: {e:?}")))
+     }
+ 
++    /// `collectCanvasMetricRequests`가 준 `hangulFaces`의 답. `registerCanvasMetricReplies`보다
++    /// 먼저 부르며, 그 호출이 두 답을 함께 조판에 올린다.
++    #[wasm_bindgen(js_name = supplyCanvasHangulAdvances)]
++    pub fn supply_canvas_hangul_advances_js(
++        &mut self,
++        document: u32,
++        fonts: u32,
++        revision: f64,
++        json: &str,
++    ) -> Result<(), JsValue> {
++        if !revision.is_finite()
++            || revision < 0.0
++            || revision > 9_007_199_254_740_991.0
++            || revision.fract() != 0.0
++            || json.len() > 8 * 1024 * 1024
++        {
++            return Err(JsValue::from_str("Invalid Canvas metric reply envelope"));
++        }
++        let replies = serde_json::from_str(json)
++            .map_err(|e| JsValue::from_str(&format!("Canvas metrics: {e}")))?;
++        self.supply_canvas_hangul_advances(
++            MetricContext {
++                document_generation: document.into(),
++                font_generation: fonts.into(),
++                backend: MetricBackend::Canvas2d,
++            },
++            revision as u64,
++            replies,
++        )
++        .map_err(|e| JsValue::from_str(&format!("Canvas metrics: {e:?}")))
++    }
++
+     #[wasm_bindgen(js_name = selectCanvasMetrics)]
+     pub fn select_canvas_metrics_js(&mut self, enabled: bool) -> Result<bool, JsValue> {
+         self.select_canvas_metrics(enabled)
+diff --git a/tests/common/passthrough_exemptions.rs b/tests/common/passthrough_exemptions.rs
+index c6457897..06184013 100644
+--- a/tests/common/passthrough_exemptions.rs
++++ b/tests/common/passthrough_exemptions.rs
+@@ -223,6 +223,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
+         Exempt::SessionState,
+         "#7084: 요청 세대·descriptor 검증 후 렌더 전용 측정 snapshot을 등록한다. 원문·원본 스트림은 변경하지 않으며 실패 원자성과 정상 IR 보존을 issue_7084_canvas_metric_session에서 검사한다.",
+     ),
++    (
++        "canvas_metric_requests.rs",
++        "supply_canvas_hangul_advances",
++        Exempt::SessionState,
++        "글꼴별 한글 전진폭의 답을 pending ticket에만 담는다. 원문·원본 스트림은 변경하지 않으며 hangul_face_tests에서 IR 무변경을 검사한다.",
++    ),
+     (
+         "canvas_metrics.rs",
+         "begin_canvas_metric_session",
+-- 
+2.52.0.windows.1
+

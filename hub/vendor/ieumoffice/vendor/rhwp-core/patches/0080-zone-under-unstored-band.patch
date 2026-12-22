@@ -1,0 +1,167 @@
+From 834c0961f056b2df125f1ee80b9f440255883415 Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 05:56:39 +0900
+Subject: [PATCH] fix(columns): start a zone under a head band with no stored
+ line as Hangul does (0080)
+
+A .hwpx save leaves out the lines the engine made (#5847), so a quiz the AI built
+reopens with no line in its head band. 0076 took the band's own line spacing out of
+the gap before the next zone only from a stored line; with none the zone started that
+spacing (8px) lower, and the left column's last question went over to the right.
+Hangul 2024 draws the .hwp and the .hwpx of that quiz pixel for pixel the same.
+
+A head band with no stored line now gives the spacing Hangul puts under such a table
+(font size x (line spacing - 100%), as for any line-less table host), also when the
+band is the first paragraph of the section and carries its section and column
+definitions. Typesetting and drawing use the same rule. Bands with stored lines are
+unchanged.
+---
+ src/renderer/height_measurer.rs         | 32 ++++++++++++++++++++
+ src/renderer/layout.rs                  | 18 +++++++++--
+ src/renderer/typeset/section/columns.rs | 40 +++++++++++++++++--------
+ 3 files changed, 76 insertions(+), 14 deletions(-)
+
+diff --git a/src/renderer/height_measurer.rs b/src/renderer/height_measurer.rs
+index 77c7b429e3..f14ce92957 100644
+--- a/src/renderer/height_measurer.rs
++++ b/src/renderer/height_measurer.rs
+@@ -717,6 +717,33 @@ pub(crate) fn no_ls_tac_table_host_trailing_spacing_px(
+     reflowed_tac_table_host_trailing_spacing_px(p, styles, dpi)
+ }
+ 
++/// 저장 줄 없는 머리 띠(글 없이 글자처럼 취급 표를 든 문단) 아래의 줄간격(px).
++///
++/// [`no_ls_tac_table_host_trailing_spacing_px`] 와 같은 값이되, 구역의 첫 문단처럼 구역·단
++/// 정의를 함께 든 띠도 띠로 본다. 저장 줄이 있는 띠는 그 줄의 줄간격을 쓴다(0072·0076).
++pub(crate) fn unstored_band_line_spacing_px(
++    p: &Paragraph,
++    styles: &ResolvedStyleSet,
++    dpi: f64,
++) -> Option<f64> {
++    if !p.line_segs.is_empty()
++        || p.text
++            .chars()
++            .any(|ch| ch > '\u{001F}' && ch != '\u{FFFC}' && !ch.is_whitespace())
++        || !p
++            .controls
++            .iter()
++            .any(|c| matches!(c, Control::Table(t) if t.common.treat_as_char))
++        || !p.controls.iter().all(|c| {
++            matches!(c, Control::Table(t) if t.common.treat_as_char)
++                || matches!(c, Control::SectionDef(_) | Control::ColumnDef(_))
++        })
++    {
++        return None;
++    }
++    host_line_tail_spacing_px(p, styles, dpi).filter(|spacing| *spacing > 0.0)
++}
++
+ /// [#7872] 저장 줄이 있는 TAC 표 host 가 **낡은** 줄인가 — 칸 내용이 자라난 표의 점유
+ /// 높이(`occupied_px`: 자란 행 합 + 바깥 위·아래 여백)가 저장 줄 높이를 넘는다.
+ ///
+@@ -812,6 +839,11 @@ pub(crate) fn reflowed_tac_table_host_trailing_spacing_px(
+     {
+         return None;
+     }
++    host_line_tail_spacing_px(p, styles, dpi)
++}
++
++/// 글 없는 표 host 줄 뒤의 줄간격(px): 글자 크기로 잰 줄 높이에서 글자 크기를 뺀 값.
++fn host_line_tail_spacing_px(p: &Paragraph, styles: &ResolvedStyleSet, dpi: f64) -> Option<f64> {
+     let fs = p
+         .char_shapes
+         .first()
+diff --git a/src/renderer/layout.rs b/src/renderer/layout.rs
+index 0d970a14c5..9d211956c4 100644
+--- a/src/renderer/layout.rs
++++ b/src/renderer/layout.rs
+@@ -7390,8 +7390,18 @@ impl LayoutEngine {
+                 .unwrap_or(false);
+             // 줄 간격을 스스로 가진 머리 띠(0072)는 한/글 2024 가 그 간격을 구역 사이에 두지
+             // 않는다 — 조판(`columns.rs` 의 `self_spaced_band_spacing`)과 같은 판정이다.
+-            let last_is_self_spaced_band =
+-                last_is_tac_band && last_para.is_some_and(super::band_line_spaces_itself);
++            // 저장 줄이 없는 띠는 표 아래 글자 크기로 잰 줄간격이 그 간격이다(조판과 같은 판정).
++            let last_band_line_spacing = last_para.filter(|_| last_is_tac_band).and_then(|p| {
++                if p.line_segs.is_empty() {
++                    crate::renderer::height_measurer::unstored_band_line_spacing_px(
++                        p, styles, self.dpi,
++                    )
++                } else {
++                    super::band_line_spaces_itself(p)
++                        .then(|| hwpunit_to_px(p.line_segs[0].line_spacing, self.dpi))
++                }
++            });
++            let last_is_self_spaced_band = last_band_line_spacing.is_some();
+             let apply_trailing_ls_subtract = prev_zone_was_solo
+                 && (!last_is_tac_band || last_is_self_spaced_band)
+                 && !last_is_solo_text;
+@@ -7407,6 +7417,10 @@ impl LayoutEngine {
+                 .flatten();
+             let last_para_trailing_ls = if let Some(spacing) = blank_band_tail {
+                 spacing
++            } else if let Some(spacing) =
++                last_band_line_spacing.filter(|_| apply_trailing_ls_subtract)
++            {
++                spacing
+             } else if apply_trailing_ls_subtract {
+                 last_para
+                     .and_then(|p| p.line_segs.last())
+diff --git a/src/renderer/typeset/section/columns.rs b/src/renderer/typeset/section/columns.rs
+index 90fa953947..d7d7c28287 100644
+--- a/src/renderer/typeset/section/columns.rs
++++ b/src/renderer/typeset/section/columns.rs
+@@ -268,22 +268,38 @@ impl TypesetEngine {
+         // 줄 간격을 스스로 가진 머리 띠(0072)의 그 간격은 구역 사이 여백이 아니다. 한/글 2024 는
+         // 띠 표의 바깥 아래 여백까지 잰 뒤 구역 여백만 두고 새 구역을 시작한다(형성평가: 오른쪽
+         // 단 첫 줄이 띠 줄 간격 8.4px 만큼 위 — 띠 줄 간격을 100%·250% 로 바꿔도 같은 자리).
++        // 저장 줄이 없는 띠(엔진이 만든 줄을 싣지 않은 .hwpx 를 다시 연 문서, #5847)는 표 아래에
++        // 글자 크기로 잰 줄간격이 붙는다(`unstored_band_line_spacing_px`). 그 간격도
++        // 같다 — 한/글 2024 는 AI 로 지은 2단 형성평가를 .hwp·.hwpx 모두 같은 자리에 그린다.
++        let is_tac_band = |p: &Paragraph| {
++            p.controls.iter().any(|c| {
++                matches!(c, Control::Table(t)
++                    if t.common.treat_as_char
++                        && matches!(
++                            t.common.text_wrap,
++                            crate::model::shape::TextWrap::TopAndBottom
++                        ))
++            })
++        };
+         let self_spaced_band_spacing: f64 = if st.col_count <= 1 {
+             (0..para_idx)
+                 .rev()
+-                .find(|&i| !paragraphs[i].line_segs.is_empty())
+-                .filter(|&pi| {
+-                    crate::renderer::band_line_spaces_itself(&paragraphs[pi])
+-                        && paragraphs[pi].controls.iter().any(|c| {
+-                            matches!(c, Control::Table(t)
+-                                if t.common.treat_as_char
+-                                    && matches!(
+-                                        t.common.text_wrap,
+-                                        crate::model::shape::TextWrap::TopAndBottom
+-                                    ))
+-                        })
++                .find_map(|pi| {
++                    let p = &paragraphs[pi];
++                    if !p.line_segs.is_empty() {
++                        return Some(
++                            (crate::renderer::band_line_spaces_itself(p) && is_tac_band(p))
++                                .then(|| hwpunit_to_px(p.line_segs[0].line_spacing, self.dpi)),
++                        );
++                    }
++                    is_tac_band(p).then(|| {
++                        crate::renderer::height_measurer::unstored_band_line_spacing_px(
++                            p, styles, self.dpi,
++                        )
++                    })
+                 })
+-                .map_or(0.0, |pi| hwpunit_to_px(paragraphs[pi].line_segs[0].line_spacing, self.dpi))
++                .flatten()
++                .unwrap_or(0.0)
+         } else {
+             0.0
+         };
+-- 
+2.52.0.windows.1
+

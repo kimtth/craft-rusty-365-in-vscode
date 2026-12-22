@@ -1,0 +1,82 @@
+From 368e04d18dea9c685bd7bf6a3499770f65f62abb Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 16:19:49 +0900
+Subject: [PATCH] fix(columns): keep a character-placed table at or below its
+ own paragraph in a multi-column zone (0078)
+
+The fill height of a multi-column page leaves out each paragraph's trailing line
+spacing (height_for_fit), so from the second paragraph of a column on, the pen a
+table line takes from it lies above the stored line ladder the text is drawn on. A
+table that owns its whole line was drawn there and covered the last line of the
+paragraph above (the quiz's answer box in the right column, 13px high; Hangul's own
+save of that page shows the same in our layout), and the paragraph after it started
+as much too high (the quiz's closing line, 11px). In a zone of more than one column,
+a placed table now starts no higher than its paragraph, and its end moves down with it.
+
+Of 285 sample documents one renders differently: exam_science.hwp page 2, whose
+question 9 table and the lines after it move 5.9px down, as Hangul places them.
+---
+ src/renderer/layout.rs | 27 +++++++++++++++++++++++----
+ 1 file changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/src/renderer/layout.rs b/src/renderer/layout.rs
+index bf2fe87fad..0d970a14c5 100644
+--- a/src/renderer/layout.rs
++++ b/src/renderer/layout.rs
+@@ -13378,14 +13378,26 @@ impl LayoutEngine {
+             .get(&(para_index, control_index))
+             .filter(|_| is_tac);
+         let flow_placement = inline_placement.filter(|placement| placement.owns_vertical_frame());
++        // 다단 쪽의 채움 높이는 앞 문단마다 마지막 줄 간격을 빼고 센다(`height_for_fit`).
++        // 그 높이에서 잡은 원점은 단의 둘째 문단부터 저장 줄 사다리보다 위라, 표가 앞
++        // 문단의 끝줄을 덮었다(형성평가 오른쪽 단 서술형 답란, 한/글 저장본도 같다).
++        // 표는 제 문단 위로 올라가지 않는다 — 문단 자리가 더 아래면 거기서 시작한다.
++        let flow_placement_top = |placement: &crate::renderer::float_placement::InlineBoxPlacement| {
++            let top = col_area.y + placement.y;
++            if *zone_column_count > 1 && para_y_for_table > top + 0.5 {
++                para_y_for_table
++            } else {
++                top
++            }
++        };
+         let mut tac_seg_applied = false;
+         let mut para_float_lane_info: Option<(f64, f64, f64, f64, f64, Option<f64>)> = None;
+         if let Some(Control::Table(t)) = para.controls.get(control_index) {
+             if let Some(placement) = flow_placement {
+                 // metadata는 여백 포함 줄의 pen이다. inline_x_override가 있는 표 paint는
+                 // 호출자가 여백을 소비한 테두리 좌표를 받으므로 여기서 한 번 변환한다.
+-                y_offset =
+-                    col_area.y + placement.y + hwpunit_to_px(t.outer_margin_top as i32, self.dpi);
++                y_offset = flow_placement_top(placement)
++                    + hwpunit_to_px(t.outer_margin_top as i32, self.dpi);
+                 tac_table_y_before = y_offset;
+             }
+             let raw_mt = measured_tables
+@@ -14211,7 +14223,8 @@ impl LayoutEngine {
+                 } else if let Some(placement) = flow_placement {
+                     // 수용한 줄 pen이 표 원점의 소유자다. 뒤의 저장 줄·회피·캡션
+                     // 폴백이 같은 원점을 다시 해석하지 않도록 이 경로에서 확정한다.
+-                    col_area.y + placement.y + hwpunit_to_px(t.outer_margin_top as i32, self.dpi)
++                    flow_placement_top(placement)
++                        + hwpunit_to_px(t.outer_margin_top as i32, self.dpi)
+                 } else {
+                     let table_y_start =
+                         if let Some((_, _, _, lane_top, _, _)) = para_float_lane_info {
+@@ -14946,7 +14959,13 @@ impl LayoutEngine {
+             }
+             // 저장 줄 계획의 pen/advance는 typeset과 동일하다. 표 하단에서 gap을
+             // 다시 추측하거나 위아래 여백을 후가산하지 않는다.
+-            if let Some(end) = flow_placement.and_then(|placement| placement.advance_end) {
++            if let Some((placement, end)) = flow_placement
++                .and_then(|placement| placement.advance_end.map(|end| (placement, end)))
++            {
++                // 표를 제 문단 자리로 내렸으면(위 `flow_placement_top`) 그 끝도 같이 내린다.
++                // 아니면 뒤 문단이 내린 만큼 위에서 시작한다.
++                let lowered = flow_placement_top(placement) - (col_area.y + placement.y);
++                let end = if lowered > 0.0 { end + lowered } else { end };
+                 self.collect_tac_paragraph_fill(
+                     para,
+                     composed.get(para_index),
+-- 
+2.52.0.windows.1
+

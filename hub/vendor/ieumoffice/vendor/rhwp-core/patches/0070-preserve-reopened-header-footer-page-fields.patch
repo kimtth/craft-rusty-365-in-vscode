@@ -1,0 +1,238 @@
+From 26f75ccabc77447eef9ed204a00f15e6c362d24f Mon Sep 17 00:00:00 2001
+From: Codex <noreply@openai.com>
+Date: Fri, 4 Dec 2026 15:34:44 +0900
+Subject: [PATCH] fix(hwp): preserve reopened header and footer page fields
+
+Project parsed page-number placeholders as the editing markers and remove the corresponding wire slots on text replacement.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ .../commands/header_footer_ops.rs             | 96 ++++++++++++++++++-
+ src/model/paragraph.rs                        | 37 ++++---
+ 2 files changed, 118 insertions(+), 15 deletions(-)
+
+diff --git a/src/document_core/commands/header_footer_ops.rs b/src/document_core/commands/header_footer_ops.rs
+index 3323a80e11..d0044371a0 100644
+--- a/src/document_core/commands/header_footer_ops.rs
++++ b/src/document_core/commands/header_footer_ops.rs
+@@ -15,7 +15,7 @@ use crate::document_core::{
+     DocumentCore,
+ };
+ use crate::error::HwpError;
+-use crate::model::control::Control;
++use crate::model::control::{AutoNumberType, Control};
+ use crate::model::event::DocumentEvent;
+ use crate::model::header_footer::{Footer, Header, HeaderFooterApply};
+ use crate::model::paragraph::{ParaMeta, Paragraph};
+@@ -91,7 +91,7 @@ impl DocumentCore {
+             };
+             let text: String = paragraphs
+                 .iter()
+-                .map(|p| p.text.clone())
++                .map(header_footer_text)
+                 .collect::<Vec<_>>()
+                 .join("\n");
+             let kind = if is_header { "header" } else { "footer" };
+@@ -407,12 +407,18 @@ impl DocumentCore {
+         // delete_text_at 의 클램핑(text_len - char_offset)과 동일 범위이며, Rust char 경계로
+         // 잘라 studio(UTF-16) 측 조인 모호성을 피한다. 역연산 삭제 커맨드가 재삽입에 쓴다.
+         let actual_offset = char_offset.min(hf_para.text.chars().count());
+-        let deleted_text: String = hf_para
+-            .text
++        let deleted_text: String = header_footer_text(hf_para)
+             .chars()
+             .skip(actual_offset)
+             .take(count)
+             .collect();
++        let end = actual_offset.saturating_add(count);
++        let fields = header_footer_page_fields(hf_para);
++        for (index, char_index, utf16, _) in fields.into_iter().rev() {
++            if (actual_offset..end).contains(&char_index) {
++                hf_para.remove_inline_control_preserving_placeholder(index, utf16);
++            }
++        }
+         hf_para.delete_text_at(actual_offset, count);
+ 
+         // 리플로우
+@@ -1475,6 +1481,41 @@ impl DocumentCore {
+     }
+ }
+ 
++// A parsed page field owns one placeholder character and the rest of its HWP slot.
++fn header_footer_page_fields(para: &Paragraph) -> Vec<(usize, usize, u32, char)> {
++    para.control_source_positions()
++        .into_iter()
++        .zip(&para.controls)
++        .enumerate()
++        .filter_map(|(index, (source, control))| {
++            let Control::AutoNumber(number) = control else {
++                return None;
++            };
++            if !source.owns_char {
++                return None;
++            }
++            let marker = match number.number_type {
++                AutoNumberType::Page => '\u{0015}',
++                AutoNumberType::TotalPage => '\u{0016}',
++                _ => return None,
++            };
++            Some((index, source.char_index, source.utf16, marker))
++        })
++        .collect()
++}
++
++fn header_footer_text(para: &Paragraph) -> String {
++    let fields = header_footer_page_fields(para);
++    if fields.is_empty() {
++        return para.text.clone();
++    }
++    let mut chars: Vec<_> = para.text.chars().collect();
++    for (_, index, _, marker) in fields {
++        chars[index] = marker;
++    }
++    chars.into_iter().collect()
++}
++
+ /// 머리말/꼬리말 필드 마커(쪽 번호 U+0015 · 전체 쪽수 U+0016 · 파일 이름 U+0017).
+ fn is_hf_field_marker(ch: char) -> bool {
+     matches!(ch, '\u{0015}'..='\u{0017}')
+@@ -1669,6 +1710,53 @@ fn path_field(field_id: u32, hwpx: bool) -> crate::model::control::Field {
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn reopened_page_fields_can_be_read_and_replaced() {
++        let mut core =
++            DocumentCore::from_bytes(include_bytes!("../../../saved/blank2010.hwp")).unwrap();
++        for is_header in [true, false] {
++            core.create_header_footer_native(0, is_header, 0).unwrap();
++            core.insert_text_in_header_footer_native(0, is_header, 0, 0, 0, "A \u{1f600}  /  B")
++                .unwrap();
++            core.insert_field_in_hf_native(0, is_header, 0, 0, 4, 1)
++                .unwrap();
++            core.insert_field_in_hf_native(0, is_header, 0, 0, 8, 2)
++                .unwrap();
++        }
++        for export in [
++            DocumentCore::export_hwp_with_adapter,
++            DocumentCore::export_hwpx_native,
++        ] {
++            let mut reopened = DocumentCore::from_bytes(&export(&core).unwrap()).unwrap();
++            for is_header in [true, false] {
++                let get_text = |doc: &DocumentCore| {
++                    let json = doc.get_header_footer_native(0, is_header, 0).unwrap();
++                    serde_json::from_str::<serde_json::Value>(&json).unwrap()["text"]
++                        .as_str()
++                        .unwrap()
++                        .to_owned()
++                };
++                let text = get_text(&reopened);
++                assert_eq!(text, "A \u{1f600} \u{0015} / \u{0016} B");
++                reopened
++                    .delete_text_in_header_footer_native(
++                        0,
++                        is_header,
++                        0,
++                        0,
++                        0,
++                        text.chars().count(),
++                    )
++                    .unwrap();
++                reopened
++                    .insert_field_in_hf_native(0, is_header, 0, 0, 0, 2)
++                    .unwrap();
++                let saved_again = DocumentCore::from_bytes(&export(&reopened).unwrap()).unwrap();
++                assert_eq!(get_text(&saved_again), "\u{0016}");
++            }
++        }
++    }
++
+     use super::*;
+ 
+     fn make_test_core() -> DocumentCore {
+diff --git a/src/model/paragraph.rs b/src/model/paragraph.rs
+index 3af84a3c73..6483db0cea 100644
+--- a/src/model/paragraph.rs
++++ b/src/model/paragraph.rs
+@@ -1429,7 +1429,7 @@ impl Paragraph {
+         if gap_end < gap_start + CTRL_CHAR_CODE_UNITS {
+             return;
+         }
+-        self.remove_stream_slot(gap_start, true);
++        self.remove_stream_slot(gap_start, CTRL_CHAR_CODE_UNITS, true);
+     }
+ 
+     /// `controls[control_idx]` 를 빼고 그 8유닛 자리를 걷어낸다.
+@@ -1460,9 +1460,9 @@ impl Paragraph {
+             slot_start = Some(prev_end + (control_idx - ci) as u32 * CTRL_CHAR_CODE_UNITS);
+         }
+         if let Some(start) = slot_start {
+-            self.remove_stream_slot(start, true);
++            self.remove_stream_slot(start, CTRL_CHAR_CODE_UNITS, true);
+         }
+-        self.remove_control_entry(control_idx)
++        self.remove_control_entry(control_idx, CTRL_CHAR_CODE_UNITS)
+     }
+ 
+     /// [#8306] HWPX 저장이 접는 컨트롤(같은 문단의 두 번째 이후 쪽 번호 위치, #6869)의
+@@ -1474,12 +1474,22 @@ impl Paragraph {
+     /// 그대로 남는다.
+     pub(crate) fn remove_control_slot_like_hwpx_export(&mut self, control_idx: usize) -> Control {
+         if let Some(&start) = self.control_utf16_positions().get(control_idx) {
+-            self.remove_stream_slot(start, false);
++            self.remove_stream_slot(start, CTRL_CHAR_CODE_UNITS, false);
+         }
+-        self.remove_control_entry(control_idx)
++        self.remove_control_entry(control_idx, CTRL_CHAR_CODE_UNITS)
+     }
+ 
+-    fn remove_control_entry(&mut self, control_idx: usize) -> Control {
++    pub(crate) fn remove_inline_control_preserving_placeholder(
++        &mut self,
++        control_idx: usize,
++        utf16: u32,
++    ) {
++        let extra_units = CTRL_CHAR_CODE_UNITS - 1;
++        self.remove_stream_slot(utf16 + 1, extra_units, true);
++        self.remove_control_entry(control_idx, extra_units);
++    }
++
++    fn remove_control_entry(&mut self, control_idx: usize, units: u32) -> Control {
+         let removed = self.controls.remove(control_idx);
+         if control_idx < self.ctrl_data_records.len() {
+             self.ctrl_data_records.remove(control_idx);
+@@ -1489,7 +1499,7 @@ impl Paragraph {
+                 range.control_idx -= 1;
+             }
+         }
+-        self.char_count = self.char_count.saturating_sub(CTRL_CHAR_CODE_UNITS);
++        self.char_count = self.char_count.saturating_sub(units);
+         self.control_mask =
+             Self::compute_control_mask_for(&self.text, &self.controls, &self.field_ranges);
+         self.forget_para_text_if_emptied();
+@@ -1499,16 +1509,21 @@ impl Paragraph {
+     /// `slot_start` 에서 시작하는 8유닛 자리를 스트림에서 걷어내고 같은 좌표를 쓰는
+     /// 문단 메타데이터를 당긴다.
+     /// `merge_same_position_shapes` 면 같은 자리로 모인 글자모양을 하나로 합친다(편집 경로).
+-    fn remove_stream_slot(&mut self, slot_start: u32, merge_same_position_shapes: bool) {
+-        let slot_end = slot_start + CTRL_CHAR_CODE_UNITS;
++    fn remove_stream_slot(
++        &mut self,
++        slot_start: u32,
++        units: u32,
++        merge_same_position_shapes: bool,
++    ) {
++        let slot_end = slot_start + units;
+         for offset in &mut self.char_offsets {
+             if *offset >= slot_end {
+-                *offset -= CTRL_CHAR_CODE_UNITS;
++                *offset -= units;
+             }
+         }
+         let pull = |pos: &mut u32| {
+             if *pos >= slot_end {
+-                *pos -= CTRL_CHAR_CODE_UNITS;
++                *pos -= units;
+             } else if *pos > slot_start {
+                 *pos = slot_start;
+             }

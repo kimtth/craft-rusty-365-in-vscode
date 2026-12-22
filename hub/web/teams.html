@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Teams</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="teams.css">
+</head>
+<body>
+  <div id="chat" class="view" hidden>
+    <aside id="side" class="island">
+      <p id="connection" class="connection" role="status" hidden>
+        <span></span>
+        <button id="login" type="button" class="button" hidden>로그인</button>
+      </p>
+      <header class="side-head">
+        <h1 id="title"></h1>
+        <span id="demo" class="pill" hidden>데모</span>
+        <span class="space"></span>
+        <button id="find" type="button" class="icon-button" title="메시지 검색" aria-label="메시지 검색" aria-pressed="false"><span data-icon="search"></span></button>
+        <button id="filter" type="button" class="icon-button" title="필터" aria-label="필터" aria-pressed="true"><span data-icon="filter_alt"></span></button>
+        <button id="new-chat" type="button" class="icon-button" title="새 채팅" aria-label="새 채팅"><span data-icon="edit_note"></span></button>
+      </header>
+      <div id="search-box" class="search-box" hidden>
+        <input id="search" class="field" type="search" placeholder="메시지 검색" aria-label="메시지 검색">
+      </div>
+      <div id="filters" class="filters">
+        <button type="button" class="pill" data-filter="unread" aria-pressed="false">안 읽음</button>
+        <button type="button" class="pill" data-filter="oneOnOne" aria-pressed="false">1:1</button>
+        <button type="button" class="pill" data-filter="group" aria-pressed="false">그룹</button>
+      </div>
+      <div id="list" class="list"></div>
+    </aside>
+
+    <section id="talk" class="island" hidden>
+      <header class="talk-head">
+        <button id="show-list" type="button" class="icon-button" title="목록" aria-label="목록"><span data-icon="list"></span></button>
+        <span id="talk-avatar"></span>
+        <div class="titles">
+          <h2 id="talk-title"></h2>
+          <span id="talk-count" class="quiet"></span>
+        </div>
+        <span class="space"></span>
+        <button id="scheduled" type="button" class="icon-button" title="예약한 메시지" aria-label="예약한 메시지"><span data-icon="schedule"></span></button>
+        <button id="talk-more" type="button" class="icon-button" title="더 보기" aria-label="더 보기"><span data-icon="more_horiz"></span></button>
+        <button id="expand" type="button" class="icon-button" title="크게 보기" aria-label="크게 보기" hidden><span data-icon="open_in_full"></span></button>
+        <button id="close" type="button" class="icon-button" title="닫기" aria-label="닫기" hidden><span data-icon="close"></span></button>
+      </header>
+      <div id="messages" class="messages"></div>
+      <p id="typing" class="typing quiet" aria-live="polite"></p>
+      <form id="composer" class="composer">
+        <ul id="people" class="people" hidden></ul>
+        <div class="box">
+          <div class="fields">
+            <p id="context" class="context quiet" hidden>
+              <span></span>
+              <button type="button" class="icon-button" title="취소" aria-label="취소"><span data-icon="close"></span></button>
+            </p>
+            <div id="files" class="chips"></div>
+            <input id="subject" class="subject" placeholder="제목 (선택)" aria-label="게시물 제목" hidden>
+            <div id="formats" class="formats" hidden>
+              <button type="button" class="icon-button" data-format="**" title="굵게" aria-label="굵게"><b>B</b></button>
+              <button type="button" class="icon-button" data-format="*" title="기울임" aria-label="기울임"><i>I</i></button>
+              <button type="button" class="icon-button" data-format="~~" title="취소선" aria-label="취소선"><s>S</s></button>
+              <button type="button" class="icon-button" data-format="`" title="코드" aria-label="코드"><span data-icon="code"></span></button>
+            </div>
+            <textarea id="input" rows="1" placeholder="메시지 입력" aria-label="메시지"></textarea>
+          </div>
+          <div class="tools">
+            <button id="format" type="button" class="icon-button" title="서식" aria-label="서식" aria-pressed="false"><span data-icon="text_format"></span></button>
+            <button id="emoji" type="button" class="icon-button" title="이모지" aria-label="이모지"><span data-icon="mood"></span></button>
+            <button id="attach" type="button" class="icon-button" title="파일 첨부" aria-label="파일 첨부"><span data-icon="attach_file"></span></button>
+            <button id="more" type="button" class="icon-button" title="더 보기" aria-label="더 보기"><span data-icon="more_horiz"></span></button>
+            <button id="send" type="submit" class="icon-button send" title="보내기" aria-label="보내기"><span data-icon="send"></span></button>
+          </div>
+        </div>
+        <input type="file" id="picker" multiple hidden>
+      </form>
+    </section>
+
+    <section id="empty" class="island empty">
+      <p class="quiet">대화를 고르세요.</p>
+    </section>
+  </div>
+
+  <div id="calendar" class="view" hidden>
+    <section class="island cal">
+      <header class="cal-bar">
+        <button id="today" type="button" class="button">오늘</button>
+        <button id="previous" type="button" class="icon-button" title="이전" aria-label="이전"><span data-icon="chevron_left"></span></button>
+        <button id="next" type="button" class="icon-button" title="다음" aria-label="다음"><span data-icon="chevron_right"></span></button>
+        <h1 id="range"></h1>
+        <span class="space"></span>
+        <div id="modes" class="segmented" role="group" aria-label="보기">
+          <button type="button" data-mode="day" aria-pressed="false">일</button>
+          <button type="button" data-mode="workweek" aria-pressed="false">근무일</button>
+          <button type="button" data-mode="week" aria-pressed="false">주</button>
+        </div>
+        <button id="new-event" type="button" class="button primary"><span data-icon="add"></span>새 일정</button>
+      </header>
+      <div id="cal-scroll" class="cal-scroll"></div>
+    </section>
+  </div>
+
+  <p id="error" class="toast error" role="alert" hidden></p>
+  <dialog id="dialog"><form method="dialog"></form></dialog>
+  <script type="module" src="teams.js"></script>
+</body>
+</html>

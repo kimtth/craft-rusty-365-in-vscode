@@ -1,0 +1,182 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 16:19:48 +0900
+Subject: [PATCH] =?UTF-8?q?fix(table):=20=EC=9E=90=EA=B8=B0=20=EC=A4=84?=
+ =?UTF-8?q?=EC=9D=84=20=EB=AF=BC=20=EC=B9=B8=20=EA=B7=B8=EB=A6=BC=EC=9D=80?=
+ =?UTF-8?q?=20=EA=B7=B8=20=EC=A4=84=EA=B3=BC=20=ED=95=9C=20=EB=AC=B6?=
+ =?UTF-8?q?=EC=9D=8C=EC=9C=BC=EB=A1=9C=20=EC=A0=95=EB=A0=AC=ED=95=9C?=
+ =?UTF-8?q?=EB=8B=A4?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+칸의 자리차지 그림은 자기가 앵커된 줄을 그림 아래로 민다. 한/글은 그림과 밀린 줄을 한 묶음으로
+세로 정렬하고 그림을 묶음 맨 위에 둔다. 엔진은 밀린 줄이 빈칸뿐이면 칸 높이와 정렬에서 그 줄을
+빼 그림을 반 줄 아래에 놓았고, 세로 위치가 음수면 저장 줄 위치와의 등식이 어긋나 한 줄 높이만큼
+아래(위 정렬 칸에서는 칸 가운데)에 놓았다.
+
+한/글 2024 로 1x1 표 36 가지(세로 정렬 셋, 칸 높이 둘, 세로 위치 0·-600·600, 밀린 줄이 빈칸
+하나·글자 하나)를 저장하고 PDF 로 재어 맞췄다. 음수 세로 위치는 0 과 같다.
+
+문단 하나에 그림 하나인 칸의 저장 줄에만 쓴다. 저장된 칸·표 높이가 묶음을 담지 못하면 종전대로다.
+저장 바이트는 그대로다.
+---
+ src/renderer/float_placement.rs     | 53 +++++++++++++++++++++++++++++
+ src/renderer/height_measurer.rs     | 10 ++++++
+ src/renderer/layout/table_layout.rs | 34 +++++++++++++++++-
+ 3 files changed, 96 insertions(+), 1 deletion(-)
+
+diff --git a/src/renderer/float_placement.rs b/src/renderer/float_placement.rs
+index da31b187..a9934645 100644
+--- a/src/renderer/float_placement.rs
++++ b/src/renderer/float_placement.rs
+@@ -11244,6 +11244,59 @@ pub(crate) fn stored_cell_pushed_line_block_extent_hu(paragraphs: &[Paragraph])
+     }
+ }
+ 
++/// 문단 하나짜리 칸에서 자리차지 그림이 자기 앵커 줄을 아래로 민 저장 형상이면, 그림과 밀린
++/// 줄을 담은 내용의 저장 끝(HWPUNIT)을 돌려준다. 그림은 그 묶음의 맨 위(+ 양수 세로 위치)에 있다.
++///
++/// 한/글 2024 실측(1x1 표, 세로 정렬 셋 × 칸 높이 둘 × 세로 위치 0·-600·600, 밀린 줄은 빈칸
++/// 하나와 글자 하나 — 36건): 칸 높이와 세로 정렬은 줄이 빈칸뿐이어도 이 묶음 전체를 쓰고,
++/// 음수 세로 위치는 0 과 같다(저장 vpos 도 음수를 빼지 않은 그림 높이다).
++///
++/// 줄이 아예 비어 그림에 흡수된 칸은 저장 vpos 가 0 이라 여기에 들지 않는다. 저장된 칸·표
++/// 높이가 묶음을 담지 못하면 저장 줄이 이 칸의 것이 아닐 수 있어 종전 계산에 맡긴다.
++pub(crate) fn stored_cell_pushed_line_picture_extent_hu(
++    cell: &crate::model::table::Cell,
++    table: &crate::model::table::Table,
++) -> Option<i32> {
++    use crate::model::paragraph::LineSeg;
++    let [para] = cell.paragraphs.as_slice() else {
++        return None;
++    };
++    let [Control::Picture(picture)] = para.controls.as_slice() else {
++        return None;
++    };
++    let common = &picture.common;
++    let first = para.line_segs.first()?;
++    if cell.text_direction != 0
++        || cell.dirty_flag
++        || para.cell_format_vpos_dirty
++        || para.stored_text_partition_is_dirty()
++        || first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
++        || picture.caption.is_some()
++        || common.treat_as_char
++        || common.text_wrap != TextWrap::TopAndBottom
++        || common.vert_rel_to != VertRelTo::Para
++        || common.vert_align != VertAlign::Top
++        || !common.flow_with_text
++    {
++        return None;
++    }
++    let frame = signed_hwpunit(common.height)
++        .checked_add(i32::from(common.margin.top))?
++        .checked_add(i32::from(common.margin.bottom))?
++        .checked_add(signed_hwpunit(common.vertical_offset).max(0))?;
++    let ordered = para
++        .line_segs
++        .windows(2)
++        .all(|pair| pair[0].vertical_pos <= pair[1].vertical_pos);
++    if frame <= 0 || first.vertical_pos != frame || !ordered {
++        return None;
++    }
++    let extent = stored_cell_content_extent_hu(&cell.paragraphs)?;
++    let declared = signed_hwpunit(cell.height).max(signed_hwpunit(table.common.height));
++    (extent.checked_add(cell.effective_vertical_padding_hu(&table.padding))? <= declared)
++        .then_some(extent)
++}
++
+ /// [#8737] 셀 세로 정렬이 저장 내용 묶음을 옮기는 양(px).
+ pub(crate) fn stored_cell_block_align_shift(
+     align: crate::model::table::VerticalAlign,
+diff --git a/src/renderer/height_measurer.rs b/src/renderer/height_measurer.rs
+index f14ce929..d4dec12c 100644
+--- a/src/renderer/height_measurer.rs
++++ b/src/renderer/height_measurer.rs
+@@ -5348,6 +5348,11 @@ let body_height=match nested_body_heights
+                     crate::renderer::float_placement::stored_cell_pushed_line_block_extent_hu(
+                         &cell.paragraphs,
+                     )
++                    .or_else(|| {
++                        crate::renderer::float_placement::stored_cell_pushed_line_picture_extent_hu(
++                            cell, table,
++                        )
++                    })
+                     .or_else(|| {
+                         crate::renderer::float_placement::stored_plain_closed_cell_ink_height(
+                             cell, table,
+@@ -5921,6 +5926,11 @@ let body_height=match nested_body_heights
+                     crate::renderer::float_placement::stored_cell_pushed_line_block_extent_hu(
+                         &cell.paragraphs,
+                     )
++                    .or_else(|| {
++                        crate::renderer::float_placement::stored_cell_pushed_line_picture_extent_hu(
++                            cell, table,
++                        )
++                    })
+                     .or_else(|| {
+                         crate::renderer::float_placement::stored_plain_closed_cell_ink_height(
+                             cell, table,
+diff --git a/src/renderer/layout/table_layout.rs b/src/renderer/layout/table_layout.rs
+index c621c140..cd27d3c8 100644
+--- a/src/renderer/layout/table_layout.rs
++++ b/src/renderer/layout/table_layout.rs
+@@ -9420,6 +9420,31 @@ impl LayoutEngine {
+                                 let aligned_visual_h =
+                                     picture_box.map_or(pic_h + bottom_caption_h, |frame| frame.height);
+                                 let content_top = content_cell_y + pad_top;
++                                // 그림이 자기 줄을 민 칸은 그림과 줄의 묶음을 정렬하고,
++                                // 그림은 그 묶음 맨 위에 온다. 음수 세로 위치는 0 이다.
++                                let pushed_line_picture_y = (row_filter.is_none()
++                                    && !single_row_fragment
++                                    && (self.profile.get().hwp5_stored_pagination_layout()
++                                        || self.profile.get().hwpx_stored_layout()))
++                                .then(|| {
++                                    crate::renderer::float_placement::stored_cell_pushed_line_picture_extent_hu(
++                                        cell, table,
++                                    )
++                                })
++                                .flatten()
++                                .filter(|extent| {
++                                    hwpunit_to_px(*extent, self.dpi) <= inner_height + 0.5
++                                })
++                                .map(|_| {
++                                    content_top
++                                        + crate::renderer::float_placement::stored_cell_block_align_shift(
++                                            effective_valign,
++                                            inner_height,
++                                            &cell.paragraphs,
++                                            self.dpi,
++                                        )
++                                        + v_off.max(0.0)
++                                });
+                                 // [#5731] 셀-valign 강제(#2071)는 그림이 셀의 첫 콘텐츠일 때의
+                                 // 계약이다(그때 저장 vpos=0 이라 흐름 배치와 일치). 캡션·다른
+                                 // 그림이 앞서는 다문단 셀에서 한글은 앵커 문단의 저장 lineseg
+@@ -9511,7 +9536,9 @@ impl LayoutEngine {
+                                                 && matches!(pp.common.vert_rel_to, VertRelTo::Para)))
+                                     })
+                                     .count();
+-                                if stacked_float_pic_paras >= 2 {
++                                if let Some(y) = pushed_line_picture_y {
++                                    y
++                                } else if stacked_float_pic_paras >= 2 {
+                                     // 블록 extent = 각 문단 저장 vpos + 그 문단 float 그림
+                                     // 높이의 최댓값. text_y_start 의 센터링은 저장 extent
+                                     // 신뢰(trust_stored_cell_flow)가 그림 높이를 담지 않는
+@@ -24224,6 +24251,11 @@ impl LayoutEngine {
+         }
+         // [#8756] 자기 앵커 줄을 민 칸 자리차지 표의 내용은 저장 끝까지다(측정과 같은 순서).
+         crate::renderer::float_placement::stored_cell_pushed_line_block_extent_hu(&cell.paragraphs)
++            .or_else(|| {
++                crate::renderer::float_placement::stored_cell_pushed_line_picture_extent_hu(
++                    cell, table,
++                )
++            })
+             .or_else(|| {
+                 crate::renderer::float_placement::stored_plain_closed_cell_ink_height(cell, table)
+             })
+-- 
+2.52.0.windows.1
+

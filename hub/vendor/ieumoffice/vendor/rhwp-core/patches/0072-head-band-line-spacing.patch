@@ -1,0 +1,73 @@
+From ca540f401115d06a4a176cb3bf39d0d21a298343 Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 21:56:51 +0900
+Subject: [PATCH] fix(columns): leave no table-high gap under a head table
+ whose line spaces itself (0072)
+
+When a one-column zone ends with a treat-as-char table that wraps top and bottom (a
+header band), the next zone started the band's whole table height lower again. The
+reserve was measured on bands whose stored line has no line spacing (shortcut.hwp,
+pages 2 and 3), where Hangul leaves about that much room. A head table whose line
+has its own spacing - the head of a quiz over two columns, as Hangul itself stores
+it (line height = table, spacing 632) - already holds the room under the table in
+that line, and Hangul starts the next zone about 32 px under the table. The reserve
+now applies only to band lines without spacing, in the typesetter and in the layout
+that draws the zones.
+
+shortcut.hwp renders the same on all 7 pages.
+---
+ src/renderer/layout.rs                  | 4 +++-
+ src/renderer/mod.rs                     | 7 +++++++
+ src/renderer/typeset/section/columns.rs | 3 ++-
+ 3 files changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/src/renderer/layout.rs b/src/renderer/layout.rs
+index 4bd6f01e43..7ea4d0fe71 100644
+--- a/src/renderer/layout.rs
++++ b/src/renderer/layout.rs
+@@ -7495,7 +7495,9 @@ impl LayoutEngine {
+                             })
+                             .unwrap_or(false)
+                     };
+-                    if cd_gap_zero {
++                    if cd_gap_zero
++                        && !crate::renderer::band_line_spaces_itself(p)
++                    {
+                         if let Some((band, partial_tail)) =
+                             p.controls.iter().find_map(|c| match c {
+                                 Control::Table(t)
+diff --git a/src/renderer/mod.rs b/src/renderer/mod.rs
+index 64ade761b0..29935d2bec 100644
+--- a/src/renderer/mod.rs
++++ b/src/renderer/mod.rs
+@@ -3298,6 +3298,13 @@ pub(crate) fn parallel_blank_tail_spacing_excess_px(
+     hwpunit_to_px(excess_hu, dpi)
+ }
+ 
++/// 헤더 띠 표를 담은 줄이 줄 간격을 가지면 그 저장 줄이 표 뒤 여백까지 이미 담는다
++/// (한/글이 쓴 형성평가 머리 표: lh=표 높이, 줄간격 632 HU → 다음 단 구역 첫 줄은 표 아래
++/// 32px 쯤). 줄 간격 0 인 띠(shortcut.hwp 2·3쪽)만 표 높이만큼 잔여를 예약한다.
++pub(crate) fn band_line_spaces_itself(para: &crate::model::paragraph::Paragraph) -> bool {
++    para.line_segs.len() == 1 && para.line_segs[0].line_spacing > 0
++}
++
+ /// 한 줄 표 헤더 뒤의 예약 높이. 아래 바깥여백은 저장 줄에서 이미 소비했다.
+ pub(crate) fn single_tac_header_tail_px(table_height_hu: u32, margin_top_hu: i16, dpi: f64) -> f64 {
+     (hwpunit_to_px(table_height_hu.min(i32::MAX as u32) as i32, dpi)
+diff --git a/src/renderer/typeset/section/columns.rs b/src/renderer/typeset/section/columns.rs
+index 33051682f3..a597bfad66 100644
+--- a/src/renderer/typeset/section/columns.rs
++++ b/src/renderer/typeset/section/columns.rs
+@@ -165,7 +165,8 @@ impl TypesetEngine {
+                                 && matches!(
+                                     t.common.text_wrap,
+                                     crate::model::shape::TextWrap::TopAndBottom
+-                                ) =>
++                                )
++                                && !crate::renderer::band_line_spaces_itself(&paragraphs[pi]) =>
+                         {
+                             if paragraphs[pi].line_segs.len() > 1 {
+                                 Some(crate::renderer::partial_tac_header_tail_px(
+-- 
+2.52.0.windows.1
+

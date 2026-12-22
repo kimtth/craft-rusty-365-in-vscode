@@ -1,0 +1,195 @@
+From 631017aadd8eea445226f8cd6705fccaaa787eda Mon Sep 17 00:00:00 2001
+From: shinnanchanguk <164468614+shinnanchanguk@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 16:12:58 +0900
+Subject: [PATCH] fix(layout): cell format edits resize the treat-as-char table
+ they reflow (0064)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+셀 문단의 글자 모양(크기·장평·자간)이나 문단 모양(줄 간격·여백)을 바꿔 줄을 다시 나누면
+화면의 표는 새 높이로 그려지지만, 저장본의 표 높이(sz)와 표가 놓인 저장 줄, 뒤 문단의
+vpos 는 서식 전 값으로 남았다. 같은 칸에서 글을 지우면 셋 다 따라온다.
+
+텍스트 편집은 그 문단만 다시 재게 표시하고(dirty_paragraphs), 쪽 나누기 뒤
+sync_tac_host_rows 가 그 문단의 글자처럼 취급 표를 지금 측정 높이로 맞춘다(키우기·줄이기 모두).
+서식 경로는 구역 전체를 다시 조합(rebuild_section → recompose_section)해 문단 표시가
+"전체"로 바뀌고, tac_host_row_candidates 는 불러오기처럼 어느 표를 고쳤는지 모르는 경우라
+아무 표도 넣지 않는다.
+
+- 서식 경로 네 곳(apply_char_format_in_cell_native, set_char_shape_id_in_cell_native,
+  apply_para_format_in_cell_native, set_cell_para_shape_id_native)이 고친 글자처럼 취급 표를
+  pending_format_tac_host_rows 에 적는다.
+- tac_host_row_candidates 는 그 표를 직전 측정 높이와 함께 후보에 넣고, sync_tac_host_rows
+  가 목록을 비운다. 문서를 새로 불러오거나 파생 상태를 다시 만들 때도 비운다.
+
+재현(2×2 글자처럼 취급 표, 한 칸에 40줄): 글자 5pt 뒤 화면 443.5px, 저장 sz 128,964HU
+(1,719.5px, 서식 전 값) → 고친 뒤 33,264HU. 줄 간격 60% 뒤 666.2px, 128,964 → 49,964.
+글을 지우는 경로는 고치기 전부터 맞았다(866.2px, 64,964HU).
+---
+ src/document_core/commands/document.rs   |  2 ++
+ src/document_core/commands/formatting.rs | 28 ++++++++++++++++++++++++
+ src/document_core/mod.rs                 |  4 ++++
+ src/document_core/queries/rendering.rs   |  1 +
+ src/document_core/tac_host_rows.rs       | 18 +++++++++++++++
+ 5 files changed, 53 insertions(+)
+
+diff --git a/src/document_core/commands/document.rs b/src/document_core/commands/document.rs
+index adf5277c5..a4225b0a2 100644
+--- a/src/document_core/commands/document.rs
++++ b/src/document_core/commands/document.rs
+@@ -503,6 +503,7 @@ impl DocumentCore {
+             loaded_unreferenced_bin_data: std::collections::BTreeSet::new(),
+             batch_mode: false,
+             pending_cell_format_vpos: false,
++            pending_format_tac_host_rows: Vec::new(),
+             event_log: Vec::new(),
+             overflow_links_cache: RefCell::new(HashMap::new()),
+             snapshot_store: Vec::new(),
+@@ -2856,6 +2857,7 @@ impl DocumentCore {
+ 
+         self.document = document;
+         self.pending_cell_format_vpos = false;
++        self.pending_format_tac_host_rows.clear();
+         self.canvas_metrics = None;
+         self.render_normalization.text_reflowed_tables.clear();
+         self.bump_bin_data_epoch();
+diff --git a/src/document_core/commands/formatting.rs b/src/document_core/commands/formatting.rs
+index 3e97767fd..73bd31d50 100644
+--- a/src/document_core/commands/formatting.rs
++++ b/src/document_core/commands/formatting.rs
+@@ -1427,6 +1427,30 @@ impl DocumentCore {
+         }
+     }
+ 
++    /// [ieum] 셀 문단의 글자·문단 모양을 바꿔 다시 줄을 나눈 표를, 다음 쪽 나누기 뒤 저장 줄을
++    /// 맞출 표(`sync_tac_host_rows`)로 넘긴다.
++    ///
++    /// 텍스트 편집은 그 문단만 다시 재게 표시해 `tac_host_row_candidates` 가 그 문단의 글자처럼
++    /// 취급 표를 고른다. 서식 경로는 구역 전체를 다시 조합(`rebuild_section`)해 그 표시가 "전체"로
++    /// 바뀌고, 후보 고르기는 불러오기처럼 아무 표도 넣지 않는다. 그래서 글자를 줄여도 표 높이(sz)와
++    /// 표가 놓인 저장 줄, 뒤 문단 vpos 가 서식 전 값으로 남아, 화면(443px)과 저장본(1,719px)이
++    /// 갈렸다. 고친 표를 직접 넘겨 텍스트 편집과 같은 맞추기를 받게 한다.
++    pub(crate) fn note_format_edited_tac_table(
++        &mut self,
++        sec_idx: usize,
++        parent_para_idx: usize,
++        control_idx: usize,
++    ) {
++        let key = (sec_idx, parent_para_idx, control_idx);
++        if self
++            .tac_table_height(sec_idx, parent_para_idx, control_idx)
++            .is_some()
++            && !self.pending_format_tac_host_rows.contains(&key)
++        {
++            self.pending_format_tac_host_rows.push(key);
++        }
++    }
++
+     /// 글자 서식 적용 (네이티브) — 셀 내 문단
+     pub fn apply_char_format_in_cell_native(
+         &mut self,
+@@ -1492,6 +1516,7 @@ impl DocumentCore {
+                 cell_para_idx,
+             );
+             self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
++            self.note_format_edited_tac_table(sec_idx, parent_para_idx, control_idx);
+             // [#7265] 리플로우가 이 문단의 줄 수·높이를 바꿨으면 **후속 문단의 사다리도**
+             // 다시 세워야 한다. 종전에는 이 표시가 없어 글자 크기를 키우면 문단이 두 줄이
+             // 되는데 다음 문단은 옛 vpos 에 남아 글자가 포개졌다.
+@@ -1733,6 +1758,7 @@ impl DocumentCore {
+         }
+         self.pending_cell_format_vpos = true;
+         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
++        self.note_format_edited_tac_table(sec_idx, parent_para_idx, control_idx);
+         self.document.sections[sec_idx].raw_stream = None;
+         self.rebuild_section_deferred_in_batch(sec_idx);
+         self.event_log.push(DocumentEvent::CharFormatChanged {
+@@ -2078,6 +2104,7 @@ impl DocumentCore {
+                 cell_idx,
+                 cell_para_idx,
+             );
++            self.note_format_edited_tac_table(sec_idx, parent_para_idx, control_idx);
+         }
+ 
+         // [#6639] 배치 중에는 셀별로 모으고, 스타일 갱신 뒤 조각마다 한 번 재배치한다.
+@@ -2173,6 +2200,7 @@ impl DocumentCore {
+             cell_idx,
+             cell_para_idx,
+         );
++        self.note_format_edited_tac_table(sec_idx, parent_para_idx, control_idx);
+         self.pending_cell_format_vpos |= affects_vpos;
+         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
+         self.document.sections[sec_idx].raw_stream = None;
+diff --git a/src/document_core/mod.rs b/src/document_core/mod.rs
+index fcf9d8de2..7b2576634 100644
+--- a/src/document_core/mod.rs
++++ b/src/document_core/mod.rs
+@@ -328,6 +328,9 @@ pub struct DocumentCore {
+     pub(crate) batch_mode: bool,
+     /// 셀 문단 서식으로 무효화된 vpos. RowBreak 조각별 첫 변경부터 한 번만 갱신한다.
+     pub(crate) pending_cell_format_vpos: bool,
++    /// [ieum] 셀 서식으로 다시 줄을 나눈 글자처럼 취급 표 (구역, 문단, 컨트롤). 구역 전체를 다시
++    /// 조합해 문단 표시가 지워져도 다음 쪽 나누기 뒤 저장 줄을 맞추게 한다(`tac_host_row_candidates`).
++    pub(crate) pending_format_tac_host_rows: Vec<(usize, usize, usize)>,
+     /// 이벤트 로그 (Command 실행 시 누적)
+     pub(crate) event_log: Vec<DocumentEvent>,
+     /// 글상자 오버플로우 연결 캐시 (섹션별, 지연 계산)
+@@ -651,6 +654,7 @@ impl DocumentCore {
+             loaded_unreferenced_bin_data: std::collections::BTreeSet::new(),
+             batch_mode: false,
+             pending_cell_format_vpos: false,
++            pending_format_tac_host_rows: Vec::new(),
+             event_log: Vec::new(),
+             overflow_links_cache: RefCell::new(HashMap::new()),
+             snapshot_store: Vec::new(),
+diff --git a/src/document_core/queries/rendering.rs b/src/document_core/queries/rendering.rs
+index 1b879fbeb..82264eda8 100644
+--- a/src/document_core/queries/rendering.rs
++++ b/src/document_core/queries/rendering.rs
+@@ -4993,6 +4993,7 @@ impl DocumentCore {
+     /// 만들면 같은 패스 안에서 옛 값이 섞인다.
+     pub(crate) fn rebuild_derived_state(&mut self) {
+         self.pending_cell_format_vpos = false;
++        self.pending_format_tac_host_rows.clear();
+         self.rebuild_resolved_styles();
+         self.rebuild_embedded_exact_font_sources();
+         self.recompose_all_with_horizontal_shaping();
+diff --git a/src/document_core/tac_host_rows.rs b/src/document_core/tac_host_rows.rs
+index 1438b8453..f87ea94fe 100644
+--- a/src/document_core/tac_host_rows.rs
++++ b/src/document_core/tac_host_rows.rs
+@@ -52,12 +52,30 @@ impl DocumentCore {
+                 }
+             }
+         }
++        // [ieum] 셀 서식으로 다시 줄을 나눈 표는 구역 전체를 다시 조합해도 후보에 넣는다.
++        // 편집한 표를 서식 경로가 직접 알려 주므로 불러오기처럼 가려낼 수 없는 경우가 아니다.
++        for &(section_idx, para_idx, control_idx) in &self.pending_format_tac_host_rows {
++            if candidates
++                .iter()
++                .any(|&(s, p, c, _)| (s, p, c) == (section_idx, para_idx, control_idx))
++            {
++                continue;
++            }
++            if let Some(previous) = self
++                .measured_sections
++                .get(section_idx)
++                .and_then(|measured| measured.get_measured_table(para_idx, control_idx))
++            {
++                candidates.push((section_idx, para_idx, control_idx, previous.total_height));
++            }
++        }
+         candidates
+     }
+ 
+     /// 쪽 나누기가 방금 잰 높이가 직전과 달라진 표의 저장 줄을 맞춘다. 바꾼 것이 있으면 true다.
+     /// 쪽 나누기와 같은 측정값을 쓰므로, 다시 쪽을 나누면 저장 줄 경로가 표를 받아들인다.
+     pub(crate) fn sync_tac_host_rows(&mut self, candidates: &[TacHostRowCandidate]) -> bool {
++        self.pending_format_tac_host_rows.clear();
+         let rounding = crate::renderer::hwpunit_to_px(ROUNDING_HU as i32, self.dpi);
+         let mut changed = false;
+         for &(section_idx, para_idx, control_idx, previous) in candidates {
+-- 
+2.50.1 (Apple Git-155)
+

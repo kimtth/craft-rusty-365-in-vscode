@@ -1,0 +1,303 @@
+From 67d014bd90c63124bd8b930762d5e313fc484954 Mon Sep 17 00:00:00 2001
+From: Codex <noreply@openai.com>
+Date: Fri, 4 Dec 2026 15:43:31 +0900
+Subject: [PATCH] fix(hwp): save first-level numbering restarts
+
+Materialize the restarted numbering identity in the HWP and HWPX export snapshots so following list items keep the same series.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ src/document_core/commands/document.rs        |  13 +-
+ src/document_core/commands/mod.rs             |   1 +
+ .../commands/numbering_export.rs              | 193 ++++++++++++++++++
+ src/renderer/layout.rs                        |   2 +-
+ 4 files changed, 206 insertions(+), 3 deletions(-)
+ create mode 100644 src/document_core/commands/numbering_export.rs
+
+diff --git a/src/document_core/commands/document.rs b/src/document_core/commands/document.rs
+index 6e891272f1..487d179e49 100644
+--- a/src/document_core/commands/document.rs
++++ b/src/document_core/commands/document.rs
+@@ -3004,6 +3004,7 @@ impl DocumentCore {
+             && page_starts.is_empty()
+             && self.render_normalization.text_reflowed_tables.is_empty()
+             && cache_updates.is_empty()
++            && !super::numbering_export::has_numbering_restarts(&self.document)
+         {
+             return crate::serializer::serialize_document(&self.document)
+                 .map_err(|e| HwpError::RenderError(e.to_string()));
+@@ -3011,6 +3012,7 @@ impl DocumentCore {
+         let mut snapshot = self.document.clone();
+         Self::apply_managed_line_cache_updates(&mut snapshot, cache_updates);
+         grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
++        super::numbering_export::lower_numbering_restarts(&mut snapshot);
+         self.write_page_starts(&mut snapshot, &page_starts);
+         self.writeback_reflowed_table_frames(&mut snapshot);
+         crate::serializer::serialize_document(&snapshot)
+@@ -3424,6 +3426,7 @@ impl DocumentCore {
+             &self.file_name,
+             false,
+         );
++        super::numbering_export::lower_numbering_restarts(&mut snapshot);
+         Self::refresh_doc_info_raw_cache(&mut snapshot, storage)?;
+         Ok(HwpExportSnapshot { document: snapshot })
+     }
+@@ -3610,7 +3613,8 @@ impl DocumentCore {
+         let hwp3_origin = matches!(self.source_format, crate::parser::FileFormat::Hwp3)
+             || self.document.provenance.hwp3_lineage;
+         let lower_markers = |doc: &mut Document| {
+-            super::header_footer_ops::lower_header_footer_field_markers(doc, &self.file_name, true)
++            super::header_footer_ops::lower_header_footer_field_markers(doc, &self.file_name, true);
++            super::numbering_export::lower_numbering_restarts(doc);
+         };
+         let grown_tables = self.grown_table_heights();
+         let grows_tables = grown_tables.iter().any(Option::is_some);
+@@ -3669,11 +3673,16 @@ impl DocumentCore {
+             }
+             lower_markers(&mut doc);
+             consume(&doc)
+-        } else if grows_tables || !page_starts.is_empty() || !cache_updates.is_empty() {
++        } else if grows_tables
++            || !page_starts.is_empty()
++            || !cache_updates.is_empty()
++            || super::numbering_export::has_numbering_restarts(&self.document)
++        {
+             let mut doc = self.document.clone();
+             Self::apply_managed_line_cache_updates(&mut doc, cache_updates);
+             grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+             self.write_page_starts(&mut doc, &page_starts);
++            super::numbering_export::lower_numbering_restarts(&mut doc);
+             consume(&doc)
+         } else {
+             consume(&self.document)
+diff --git a/src/document_core/commands/mod.rs b/src/document_core/commands/mod.rs
+index d8064ec88e..ab5755bf72 100644
+--- a/src/document_core/commands/mod.rs
++++ b/src/document_core/commands/mod.rs
+@@ -26,6 +26,7 @@ mod header_footer_ops;
+ mod html_import;
+ mod master_page_ops;
+ mod numbering_char_shape;
++mod numbering_export;
+ mod object_ops;
+ pub(crate) mod paragraph_block;
+ mod paragraph_format_path;
+diff --git a/src/document_core/commands/numbering_export.rs b/src/document_core/commands/numbering_export.rs
+new file mode 100644
+index 0000000000..b429c281b7
+--- /dev/null
++++ b/src/document_core/commands/numbering_export.rs
+@@ -0,0 +1,193 @@
++use std::collections::HashMap;
++
++use crate::model::{
++    control::Control,
++    document::{DocInfo, Document},
++    paragraph::{NumberingRestart, Paragraph},
++    style::HeadType,
++};
++use crate::renderer::layout::resolve_numbering_id;
++
++fn restart(para: &Paragraph, info: &DocInfo) -> Option<u32> {
++    let shape = info.para_shapes.get(para.para_shape_id as usize)?;
++    match para.numbering_restart {
++        Some(NumberingRestart::NewStart(start))
++            if matches!(shape.head_type, HeadType::Number | HeadType::Outline)
++                && shape.para_level == 0 =>
++        {
++            Some(start.max(1))
++        }
++        _ => None,
++    }
++}
++
++pub(super) fn has_numbering_restarts(doc: &Document) -> bool {
++    doc.sections.iter().any(|section| {
++        section
++            .paragraphs
++            .iter()
++            .any(|para| restart(para, &doc.doc_info).is_some())
++    })
++}
++
++pub(super) fn lower_numbering_restarts(doc: &mut Document) {
++    if !has_numbering_restarts(doc) {
++        return;
++    }
++    // HWP5 and HWPX represent a fresh list with a new numbering definition.
++    let mut lists = HashMap::new();
++    let mut shapes = HashMap::new();
++    for section in &mut doc.sections {
++        let outline_id = section.section_def.outline_numbering_id;
++        let mut changed = false;
++        for para in &mut section.paragraphs {
++            visit(para, &mut |para| {
++                let original_shape = para.para_shape_id;
++                let Some(shape) = doc.doc_info.para_shapes.get(original_shape as usize) else {
++                    return;
++                };
++                if !matches!(shape.head_type, HeadType::Number | HeadType::Outline) {
++                    return;
++                }
++                let id = resolve_numbering_id(shape.head_type, shape.numbering_id, outline_id);
++                if let Some(start) = restart(para, &doc.doc_info) {
++                    let Some(mut numbering) = id
++                        .checked_sub(1)
++                        .and_then(|index| doc.doc_info.numberings.get(index as usize))
++                        .cloned()
++                    else {
++                        return;
++                    };
++                    let Some(new_id) = u16::try_from(doc.doc_info.numberings.len())
++                        .ok()
++                        .and_then(|len| len.checked_add(1))
++                    else {
++                        return;
++                    };
++                    let start = numbering.level_start_numbers[0]
++                        .saturating_sub(1)
++                        .saturating_add(start);
++                    let Ok(wire_start) = u16::try_from(start) else {
++                        return;
++                    };
++                    numbering.start_number = wire_start;
++                    numbering.level_start_numbers[0] = start;
++                    numbering.raw_data = None;
++                    numbering.raw_para_heads = None;
++                    doc.doc_info.numberings.push(numbering);
++                    lists.insert(id, new_id);
++                }
++                let Some(&new_id) = lists.get(&id) else {
++                    return;
++                };
++                let new_shape = if let Some(&existing) = shapes.get(&(original_shape, new_id)) {
++                    existing
++                } else {
++                    let Ok(new_shape) = u16::try_from(doc.doc_info.para_shapes.len()) else {
++                        return;
++                    };
++                    let mut shape = shape.clone();
++                    shape.numbering_id = new_id;
++                    shape.raw_data = None;
++                    doc.doc_info.para_shapes.push(shape);
++                    shapes.insert((original_shape, new_id), new_shape);
++                    new_shape
++                };
++                para.para_shape_id = new_shape;
++                para.numbering_restart = None;
++                changed = true;
++            });
++        }
++        if changed {
++            section.raw_stream = None;
++        }
++    }
++}
++
++fn visit(para: &mut Paragraph, action: &mut impl FnMut(&mut Paragraph)) {
++    action(para);
++    for control in &mut para.controls {
++        match control {
++            Control::Table(table) => {
++                for para in table.cells.iter_mut().flat_map(|cell| &mut cell.paragraphs) {
++                    visit(para, action);
++                }
++            }
++            Control::Header(header) => {
++                for para in &mut header.paragraphs {
++                    visit(para, action);
++                }
++            }
++            Control::Footer(footer) => {
++                for para in &mut footer.paragraphs {
++                    visit(para, action);
++                }
++            }
++            _ => {}
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::document_core::DocumentCore;
++    use crate::model::style::Numbering;
++
++    #[test]
++    fn numbering_restart_roundtrips_as_a_new_list() {
++        let mut core =
++            DocumentCore::from_bytes(include_bytes!("../../../saved/blank2010.hwp")).unwrap();
++        let document = &mut core.document;
++        let mut numbering = Numbering::default();
++        numbering.level_start_numbers = [1; crate::model::style::NUMBERING_LEVELS];
++        numbering.level_formats[0] = "^1.".to_owned();
++        document.doc_info.numberings.push(numbering);
++        let id = document.doc_info.numberings.len() as u16;
++        let mut shape = document.doc_info.para_shapes[0].clone();
++        shape.head_type = HeadType::Number;
++        shape.numbering_id = id;
++        shape.para_level = 0;
++        shape.raw_data = None;
++        let shape_id = document.doc_info.para_shapes.len() as u16;
++        document.doc_info.para_shapes.push(shape);
++        let section = &mut document.sections[0];
++        section.raw_stream = None;
++        for (text, restart) in [
++            ("First", None),
++            ("Restart", Some(NumberingRestart::NewStart(5))),
++            ("Continue", Some(NumberingRestart::ContinuePrevious)),
++        ] {
++            let mut para = Paragraph::default();
++            para.para_shape_id = shape_id;
++            para.insert_text_at(0, text);
++            para.numbering_restart = restart;
++            section.paragraphs.push(para);
++        }
++        for export in [
++            DocumentCore::export_hwp_native,
++            DocumentCore::export_hwp_with_adapter,
++            DocumentCore::export_hwpx_native,
++        ] {
++            let saved = DocumentCore::from_bytes(&export(&core).unwrap()).unwrap();
++            let saved = saved.document();
++            let list_id = |text| {
++                let para = saved.sections[0]
++                    .paragraphs
++                    .iter()
++                    .find(|para| para.text == text)
++                    .unwrap();
++                saved.doc_info.para_shapes[para.para_shape_id as usize].numbering_id
++            };
++            let new_id = list_id("Restart");
++            assert_eq!(list_id("First"), id);
++            assert_ne!(new_id, id);
++            assert_eq!(list_id("Continue"), new_id);
++            assert_eq!(
++                saved.doc_info.numberings[new_id as usize - 1].level_start_numbers[0],
++                5
++            );
++        }
++        assert_eq!(core.document().doc_info.numberings.len(), id as usize);
++    }
++}
+diff --git a/src/renderer/layout.rs b/src/renderer/layout.rs
+index a24f5b2331..4bd6f01e43 100644
+--- a/src/renderer/layout.rs
++++ b/src/renderer/layout.rs
+@@ -4119,6 +4119,7 @@ mod table_rows;
+ mod terminal_tracking;
+ mod text_measurement;
+ mod utils;
++pub(crate) use utils::resolve_numbering_id;
+ 
+ pub(crate) use super::composer::shape_caption_for_layout;
+ pub(crate) use paragraph_layout::ensure_min_baseline;
+@@ -4165,7 +4166,6 @@ pub(crate) use utils::{
+     default_outline_numbering, drawing_to_line_style, drawing_to_shape_style,
+     expand_numbering_format, find_bin_data, find_bin_data_bytes, find_bin_data_index,
+     format_page_number, layout_rect_to_bbox, picture_display_size_hu, picture_flow_frame_size_hu,
+-    resolve_numbering_id,
+ };
+ 
+ #[cfg(test)]

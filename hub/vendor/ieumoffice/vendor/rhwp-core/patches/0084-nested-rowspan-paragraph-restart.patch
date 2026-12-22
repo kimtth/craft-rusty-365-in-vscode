@@ -1,0 +1,122 @@
+diff --git a/src/renderer/layout/table_layout.rs b/src/renderer/layout/table_layout.rs
+index 0a988dd..c621c14 100644
+--- a/src/renderer/layout/table_layout.rs
++++ b/src/renderer/layout/table_layout.rs
+@@ -17993,11 +17993,6 @@ impl LayoutEngine {
+                                 .filter(|cell| cell.row as usize == ri && cell.row_span == 1)
+                                 .collect();
+                             row_cells.sort_by_key(|cell| cell.col);
+-                            let row_has_crossing_span = nt.cells.iter().any(|cell| {
+-                                let start = cell.row as usize;
+-                                let end = start + (cell.row_span as usize).max(1);
+-                                cell.row_span > 1 && start <= ri && ri < end
+-                            });
+                             let row_units: Vec<std::sync::Arc<Vec<CellUnit>>> = row_cells
+                                 .iter()
+                                 .map(|cell| self.cell_units(cell, nt, styles))
+@@ -18069,6 +18064,18 @@ impl LayoutEngine {
+                                 );
+                             let row_has_plain_source_boundary =
+                                 parent_keeps_child_source_frame && row_has_plain_restart_cut;
++                            // A span starting here resumes by consumed height, outside the
++                            // ordinary cells' RowCut. A span from an earlier row still blocks it.
++                            let allow_starting_span = row_has_plain_source_boundary
++                                && self.profile.get().hwp5_stored_pagination_layout();
++                            let row_has_blocking_span = nt.cells.iter().any(|cell| {
++                                let start = usize::from(cell.row);
++                                let end = start + usize::from(cell.row_span);
++                                cell.row_span > 1
++                                    && start <= ri
++                                    && ri < end
++                                    && (start < ri || !allow_starting_span)
++                            });
+                             let row_has_plain_line_cuts = driver.is_some_and(|index| {
+                                 self.nested_plain_text_row_has_line_cuts(
+                                     &row_cells,
+@@ -18086,7 +18093,7 @@ impl LayoutEngine {
+                                     || row_has_joint_source_boundary
+                                     || row_has_plain_restart_cut
+                                     || row_has_stored_in_paragraph_cut)
+-                                    && !row_has_crossing_span
++                                    && !row_has_blocking_span
+                                     && row_units[*driver_index].len() > 1
+                             }) {
+                                 let driver_units = &row_units[driver_index];
+@@ -30560,6 +30567,77 @@ mod row_cut_tests {
+         }
+     }
+ 
++    #[test]
++    fn nested_rowspan_saved_paragraph_restart() {
++        let fragments = |span_start: u16, restart: bool, hwpx: bool, within: bool, width: i32| {
++            let eng = LayoutEngine::new(96.0);
++            if hwpx {
++                eng.set_layout_profile(crate::model::provenance::LayoutCompatibilityProfile::new(
++                    false, false, true, true, false, false,
++                ));
++            }
++            let mut title = rscell(span_start, 0, 3 - span_start, vec![text_para(1, 0)]);
++            title.height = if span_start == 0 { 6000 } else { 4800 };
++            let paragraphs = if within {
++                let mut p = text_para(3, 0);
++                for (i, line) in p.line_segs.iter_mut().enumerate() {
++                    line.text_start = i as u32;
++                    line.segment_width = width;
++                }
++                if restart {
++                    p.line_segs[2].vertical_pos = 0;
++                }
++                vec![p]
++            } else {
++                vec![
++                    text_para(1, 0),
++                    text_para(1, 1200),
++                    text_para(1, if restart { 0 } else { 2400 }),
++                ]
++            };
++            let mut body = cell(1, 1, paragraphs);
++            body.height = 3600;
++            let mut cells = vec![cell(0, 1, vec![text_para(1, 0)]), title, body];
++            if span_start > 0 {
++                cells.insert(0, cell(0, 0, vec![text_para(1, 0)]));
++            }
++            cells.push(cell(2, 1, vec![text_para(1, 0)]));
++            let child = rowbreak_table(cells);
++            let host = Paragraph {
++                controls: vec![Control::Table(Box::new(child))],
++                ..empty_overlay_para(1, 0)
++            };
++            let outer = rowbreak_table(vec![cell(0, 0, vec![host])]);
++            let styles = ResolvedStyleSet::default();
++            eng.cell_units(&outer.cells[0], &outer, &styles)
++                .iter()
++                .filter(|unit| unit.nested_row == Some(1))
++                .map(|unit| unit.nested_table_fragment.clone())
++                .collect::<Vec<_>>()
++        };
++
++        let unknown_width = fragments(1, true, false, true, 0);
++        assert_eq!(unknown_width.len(), 1);
++        assert!(unknown_width[0].is_none());
++        for within in [false, true] {
++            let split = fragments(1, true, false, within, 1200);
++            assert_eq!(split.len(), 3, "within={within}");
++            let first = split[1].as_ref().unwrap();
++            let last = split[2].as_ref().unwrap();
++            assert_eq!(first.end_cut, vec![2]);
++            assert_eq!(last.start_cut, first.end_cut);
++            assert!(last.terminal);
++            for whole in [
++                fragments(0, true, false, within, 1200),
++                fragments(1, false, false, within, 1200),
++                fragments(1, true, true, within, 1200),
++            ] {
++                assert_eq!(whole.len(), 1);
++                assert!(whole[0].is_none());
++            }
++        }
++    }
++
+     fn saved_reset_unit(
+         height: f64,
+         para_idx: usize,

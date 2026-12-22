@@ -1,0 +1,156 @@
+From dc5c52b1b83efe9e830a93760ac41877d18e1fab Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 29 Nov 2026 10:00:08 +0000
+Subject: [PATCH] feat(style): move a style to another place in the style list
+ (0063)
+
+Hangul's style dialog moves a style one line up or down; the order is what
+the style list shows and what Ctrl+1..0 reach. The engine could insert a
+style at a place and delete one, each shifting every reference, but not
+move one.
+
+moveStyle(from, to) takes the style out of from and puts it in at to. The
+styles between shift by one, and remap_style_ids moves every reference
+along (paragraphs, ruby text, master pages, memos, copied paragraphs, other
+styles' next style). Names, shapes and the paragraphs' own shapes stay; only
+the numbers change. The first style stays first, since a deleted style's
+paragraphs go to it, and a list past 256 styles is refused because a
+paragraph stores the number in one byte.
+---
+ src/wasm_api.rs       | 44 +++++++++++++++++++++++++++++
+ src/wasm_api/tests.rs | 64 +++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 108 insertions(+)
+
+diff --git a/src/wasm_api.rs b/src/wasm_api.rs
+index a78c5e0bf..94cf981ee 100644
+--- a/src/wasm_api.rs
++++ b/src/wasm_api.rs
+@@ -9057,6 +9057,50 @@ impl HwpDocument {
+         true
+     }
+ 
++    /// [ieum] 스타일을 목록의 다른 자리로 옮긴다(한컴 스타일 창의 한 줄 위로/아래로).
++    ///
++    /// `from`의 스타일을 빼서 `to` 자리에 넣는다. 그 사이의 스타일은 한 칸씩 밀리고, 옮겨진
++    /// 번호를 가리키던 모든 참조(문단·덧말·바탕쪽·메모·다른 스타일의 다음 스타일)를 함께 고친다.
++    /// 스타일의 이름과 모양, 그 스타일을 쓰는 문단의 모양은 바뀌지 않는다. 바뀌는 것은 번호뿐이다.
++    ///
++    /// 바탕글(0번)은 옮기지 않고 그 자리로도 옮기지 않는다. 지운 스타일의 문단이 0번으로 가기
++    /// 때문이다. 문단은 스타일 번호를 1바이트로 저장하므로 256개를 넘긴 목록도 옮기지 않는다.
++    /// 반환값: 옮겼으면(또는 이미 그 자리면) true, 번호가 범위를 벗어나면 false.
++    #[wasm_bindgen(js_name = moveStyle)]
++    pub fn move_style(&mut self, from: u32, to: u32) -> bool {
++        let count = self.core.document.doc_info.styles.len();
++        let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
++            return false;
++        };
++        if from == 0 || to == 0 || from >= count || to >= count {
++            return false;
++        }
++        if count > usize::from(u8::MAX) + 1 {
++            return false;
++        }
++        if from == to {
++            return true;
++        }
++        let (f, t) = (from as u16, to as u16);
++        self.remap_style_ids(|id| {
++            if id == f {
++                t
++            } else if f < t && id > f && id <= t {
++                id - 1
++            } else if t < f && id >= t && id < f {
++                id + 1
++            } else {
++                id
++            }
++        });
++        let style = self.core.document.doc_info.styles.remove(from);
++        self.core.document.doc_info.styles.insert(to, style);
++        self.core.document.doc_info.raw_stream_dirty = true;
++        // 스타일 캐시 갱신
++        self.core.rebuild_resolved_styles();
++        true
++    }
++
+     /// 스타일 번호를 가리키는 모든 참조를 `remap`으로 바꾼다. 스타일 목록 자체는 바꾸지 않는다.
+     ///
+     /// 문단(본문·표·글상자·머리말·주석·메모·바탕쪽·복사해 둔 문단), 덧말, 다른 스타일의 다음 스타일,
+diff --git a/src/wasm_api/tests.rs b/src/wasm_api/tests.rs
+index f6e5d631d..78dfff4fe 100644
+--- a/src/wasm_api/tests.rs
++++ b/src/wasm_api/tests.rs
+@@ -25347,6 +25347,70 @@ fn delete_style_invalidates_docinfo_and_sections() {
+     );
+ }
+ 
++/// [ieum] 스타일을 옮기면 번호만 바뀐다: 문단과 다음 스타일은 같은 스타일을 계속 가리킨다.
++#[test]
++fn move_style_keeps_every_reference_on_its_style() {
++    let mut doc = HwpDocument::create_empty();
++    doc.create_blank_document_native().unwrap();
++    let names = |doc: &HwpDocument| -> Vec<String> {
++        doc.document
++            .doc_info
++            .styles
++            .iter()
++            .map(|s| s.local_name.clone())
++            .collect()
++    };
++    let id_of = |doc: &HwpDocument, name: &str| -> usize {
++        names(doc).iter().position(|n| n == name).unwrap()
++    };
++    let before = names(&doc);
++    let count = before.len();
++    assert!(count > 6, "the blank document has its outline styles");
++
++    // 문단 하나는 개요 3, 개요 1의 다음 스타일은 개요 3
++    let outline1 = id_of(&doc, "개요 1");
++    let outline3 = id_of(&doc, "개요 3");
++    doc.document.sections[0].paragraphs[0].style_id = outline3 as u8;
++    doc.document.doc_info.styles[outline1].next_style_id = outline3 as u8;
++    doc.document.doc_info.raw_stream = Some(vec![0xAB; 64]);
++    doc.document.doc_info.raw_stream_dirty = false;
++    doc.document.sections[0].raw_stream = Some(vec![0xCD; 64]);
++
++    // 개요 3을 본문 자리(1번)로 올린다
++    assert!(doc.move_style(outline3 as u32, 1));
++    let after = names(&doc);
++    assert_eq!(after.len(), count);
++    assert_eq!(after[0], "바탕글");
++    assert_eq!(after[1], "개요 3");
++    assert_eq!(after[2], before[1]);
++    assert_eq!(after[outline3], before[outline3 - 1]);
++    assert_eq!(after[outline3 + 1..], before[outline3 + 1..]);
++
++    let para_style = doc.document.sections[0].paragraphs[0].style_id as usize;
++    assert_eq!(after[para_style], "개요 3", "the paragraph keeps its style");
++    let next = doc.document.doc_info.styles[id_of(&doc, "개요 1")].next_style_id as usize;
++    assert_eq!(after[next], "개요 3", "the next style keeps its style");
++    assert!(doc.document.doc_info.raw_stream_dirty);
++    assert!(doc.document.sections[0].raw_stream.is_none());
++
++    // 아래로 되돌리면 처음 그대로다
++    assert!(doc.move_style(1, outline3 as u32));
++    assert_eq!(names(&doc), before);
++    assert_eq!(
++        doc.document.sections[0].paragraphs[0].style_id as usize,
++        outline3
++    );
++
++    // 바탕글은 옮기지 않고, 범위 밖은 거절한다
++    let untouched = names(&doc);
++    assert!(!doc.move_style(0, 2));
++    assert!(!doc.move_style(2, 0));
++    assert!(!doc.move_style(count as u32, 1));
++    assert!(!doc.move_style(1, count as u32));
++    assert!(doc.move_style(3, 3));
++    assert_eq!(names(&doc), untouched);
++}
++
+ /// [#2557] 스타일 이름에 역슬래시/개행/탭이 있어도 방출 JSON 이 파싱 가능해야 한다.
+ ///
+ /// 종전엔 큰따옴표만 이스케이프해 깨진 JSON 이 나왔고, TS 측은 가드 없이
+-- 
+2.43.0
+

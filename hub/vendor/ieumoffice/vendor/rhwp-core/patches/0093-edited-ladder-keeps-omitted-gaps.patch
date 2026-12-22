@@ -1,0 +1,509 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 14:19:59 +0900
+Subject: [PATCH] =?UTF-8?q?fix(edit):=20=EB=AC=B8=EB=8B=A8=20=EA=B0=84?=
+ =?UTF-8?q?=EA=B2=A9=EC=9D=84=20=EB=B9=BC=EA=B3=A0=20=EC=A0=81=EC=9D=80=20?=
+ =?UTF-8?q?=EC=A0=80=EC=9E=A5=20=EC=82=AC=EB=8B=A4=EB=A6=AC=EB=A5=BC=20?=
+ =?UTF-8?q?=ED=8E=B8=EC=A7=91=20=EB=92=A4=EC=97=90=EB=8F=84=20=EA=B0=99?=
+ =?UTF-8?q?=EC=9D=80=20=EB=B0=A9=EC=8B=9D=EC=9C=BC=EB=A1=9C=20=EC=9E=87?=
+ =?UTF-8?q?=EB=8A=94=EB=8B=A4?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+문서 도구가 만든 파일은 저장 줄 위치에서 문단 아래 간격을(위 간격까지 빼기도 한다) 빼고 적는다.
+한글 2024는 그래도 간격을 두고(#7874), 불러온 화면도 그렇다. 그런데 본문을 고치면
+`recalculate_section_vpos`가 고친 문단의 앞뒤 경계에만 문단 모양의 간격을 써 넣었다. 한 사다리에
+두 방식이 섞이면 조판이 그 경계를 온전한 저장 좌표로 읽어, 앞 경계들이 빠뜨린 간격의 합만큼
+다음 문단을 되감거나(8px 이내) 쪽 첫 문단의 위 간격을 쪽 기준에서 한 번 더 뺐다.
+
+손대지 않은 가장 가까운 경계가 간격을 뺀 방식이면 다시 잇는 경계도 그 방식을 따른다. 편집 전
+간격이 남아 있으면 그대로 두고, 새로 생긴 경계만 이웃을 따른다. 간격을 담은 사다리는 그대로다.
+불러오기와 그리기가 줄을 채울 때 쓰는 재계산(`recalculate_loaded_section_vpos`)은 종전 규칙이다.
+---
+ src/document_core/commands/document.rs        |   6 +-
+ .../commands/document/tac_cache_repair.rs     |   5 +-
+ src/renderer/composer.rs                      |   2 +-
+ src/renderer/composer/line_breaking.rs        | 206 +++++++++++++++++-
+ src/renderer/composer/tests.rs                | 103 +++++++++
+ src/renderer/layout/shape_layout.rs           |   3 +-
+ .../layout/shape_layout/overlay_textbox.rs    |   6 +-
+ 7 files changed, 316 insertions(+), 15 deletions(-)
+
+diff --git a/src/document_core/commands/document.rs b/src/document_core/commands/document.rs
+index c8532fe44..b702e06e0 100644
+--- a/src/document_core/commands/document.rs
++++ b/src/document_core/commands/document.rs
+@@ -2235,11 +2235,10 @@ impl DocumentCore {
+                 host_index = range.end.max(host_index + 1);
+             }
+             if let Some(start) = min_projected {
+-                crate::renderer::composer::recalculate_section_vpos(
++                crate::renderer::composer::recalculate_loaded_section_vpos(
+                     &mut section.paragraphs,
+                     start,
+                     None,
+-                    None,
+                     styles,
+                     dpi,
+                     hwp3_layout,
+@@ -2818,11 +2817,10 @@ impl DocumentCore {
+             // 의 vpos 연속성이 깨짐. paginator 의 vpos_h 기반 current_height 조정이
+             // 잘못된 값으로 적용되어 페이지가 과다 분할되는 회귀의 원인.
+             if let Some(start) = min_reflowed_idx {
+-                crate::renderer::composer::recalculate_section_vpos(
++                crate::renderer::composer::recalculate_loaded_section_vpos(
+                     &mut section.paragraphs,
+                     start,
+                     None,
+-                    None,
+                     &self.styles,
+                     self.dpi,
+                     doc_hwp3_layout,
+diff --git a/src/document_core/commands/document/tac_cache_repair.rs b/src/document_core/commands/document/tac_cache_repair.rs
+index ea00c36bf..d0835f5c7 100644
+--- a/src/document_core/commands/document/tac_cache_repair.rs
++++ b/src/document_core/commands/document/tac_cache_repair.rs
+@@ -124,7 +124,7 @@ pub(super) fn repair(
+     dpi: f64,
+ ) {
+     use crate::renderer::composer::{
+-        paragraph_flow_end, recalculate_section_vpos, reflow_line_segs, ParagraphBox,
++        paragraph_flow_end, recalculate_loaded_section_vpos, reflow_line_segs, ParagraphBox,
+     };
+     let hwp3 = document.layout_profile().hwp3_layout();
+     for section in &mut document.sections {
+@@ -189,10 +189,9 @@ pub(super) fn repair(
+                 continue;
+             }
+             section.paragraphs[index] = projected;
+-            recalculate_section_vpos(
++            recalculate_loaded_section_vpos(
+                 &mut section.paragraphs,
+                 index,
+-                None,
+                 original_end,
+                 styles,
+                 dpi,
+diff --git a/src/renderer/composer.rs b/src/renderer/composer.rs
+index b398f0f12..8dd5565d4 100644
+--- a/src/renderer/composer.rs
++++ b/src/renderer/composer.rs
+@@ -366,7 +366,7 @@ pub(crate) use line_breaking::{
+     control_owns_body_band, is_line_end_forbidden, is_line_start_forbidden,
+     layout_container_picture_band, layout_paragraph_in_frame,
+     layout_paragraph_in_frame_with_storage, layout_picture_anchor_in_frame, layout_picture_band,
+-    paragraph_flow_end, recalculate_section_vpos, reflow_line_segs,
++    paragraph_flow_end, recalculate_loaded_section_vpos, recalculate_section_vpos, reflow_line_segs,
+     reflow_line_segs_after_cell_split, reflow_line_segs_after_cell_text_edit,
+     reflow_line_segs_in_stored_section, restamp_indentation, row_is_carved_from_box,
+     supports_picture_band_frame_controls, tokenize_paragraph, BreakToken, StoredLastLine,
+diff --git a/src/renderer/composer/line_breaking.rs b/src/renderer/composer/line_breaking.rs
+index 95e8d44d7..3f0746107 100755
+--- a/src/renderer/composer/line_breaking.rs
++++ b/src/renderer/composer/line_breaking.rs
+@@ -7140,6 +7140,99 @@ fn try_reflow_line_segs_impl<S: Storage>(
+     Ok(preserved_prefix_len > 0)
+ }
+ 
++/// 저장 사다리가 문단 경계에 적은 간격.
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum StoredBoundary {
++    /// 앞 아래 간격 + 뒤 위 간격. 한/글이 적는 방식이다.
++    Full,
++    /// 뒤 위 간격만.
++    OmitsAfter,
++    /// 간격 없이 줄 끝에 다음 줄을 붙였다.
++    LinesOnly,
++}
++
++/// 이웃한 두 저장 문단의 경계가 문단 간격을 어떻게 적었는가.
++///
++/// 문서 도구가 만든 파일은 아래 간격이나 두 간격을 모두 빼고 적기도 하는데, 한/글은 그때도
++/// 아래 간격을 둔다(#7874). 앞 문단에 아래 간격이 없거나 개체·쪽 나눔·합성 줄·다른 좌표라 어느
++/// 쪽인지 말해 주지 않는 경계는 `None` 이다.
++fn stored_boundary(
++    previous: &Paragraph,
++    current: &Paragraph,
++    styles: &ResolvedStyleSet,
++    dpi: f64,
++) -> Option<StoredBoundary> {
++    let plain = |para: &Paragraph| {
++        para.controls.is_empty()
++            && !para.stored_text_partition_is_dirty()
++            && !para.cell_format_vpos_dirty
++            && !para.line_segs.is_empty()
++            && para
++                .line_segs
++                .iter()
++                .all(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0)
++    };
++    if !plain(previous)
++        || !plain(current)
++        || current.column_type != crate::model::paragraph::ColumnBreakType::None
++    {
++        return None;
++    }
++    let after = styles
++        .para_styles
++        .get(previous.para_shape_id as usize)?
++        .spacing_after;
++    if after <= 0.5 {
++        return None;
++    }
++    let before = styles
++        .para_styles
++        .get(current.para_shape_id as usize)?
++        .spacing_before
++        .max(0.0);
++    let gap = i64::from(current.line_segs.first()?.vertical_pos)
++        - i64::from(paragraph_flow_end(previous)?);
++    if gap == i64::from(round_px_to_hwpunit(before, dpi)) {
++        Some(StoredBoundary::OmitsAfter)
++    } else if gap == 0 {
++        Some(StoredBoundary::LinesOnly)
++    } else if (gap - i64::from(round_px_to_hwpunit(after + before, dpi))).abs() <= 1 {
++        Some(StoredBoundary::Full)
++    } else {
++        None
++    }
++}
++
++/// 편집 구간 `run` 의 앞뒤에서 가장 가까운, 손대지 않은 저장 경계의 방식 — `(앞, 뒤)`.
++///
++/// 간격을 빼고 적은 사다리에서 편집이 구간의 경계에만 간격을 써 넣으면 두 방식이 섞인다.
++/// 조판은 간격이 담긴 경계를 온전한 저장 좌표로 읽어, 앞 경계들이 빠뜨린 간격의 합만큼 다음
++/// 문단을 되감거나(`vpos_corrected_end_y` 의 8px 이내) 쪽 첫 문단의 위 간격을 기준점에서 다시
++/// 뺀다(`unstored_first_margin_hu`). 열기만 한 문서와 한 글자 친 문서의 간격이 그렇게 달라졌다.
++///
++/// 구간의 마지막 문단과 그 뒤 문단의 경계는 문단 모양 변경(아래 간격 0 → 값)과 구별할 수 없어
++/// 근거로 쓰지 않는다.
++fn stored_boundaries_around(
++    paragraphs: &[Paragraph],
++    run: std::ops::Range<usize>,
++    first_is_placeholder: bool,
++    styles: &ResolvedStyleSet,
++    dpi: f64,
++) -> (Option<StoredBoundary>, Option<StoredBoundary>) {
++    let boundary = |pair: &[Paragraph]| stored_boundary(&pair[0], &pair[1], styles, dpi);
++    // 구간 첫 문단의 첫 줄은 reflow 가 저장 자리를 지키므로 앞 문단과의 경계도 저장 그대로다.
++    // 방금 만든 문단은 자리가 없다.
++    let lead_end = run.start + usize::from(!first_is_placeholder);
++    let lead = paragraphs[..lead_end.min(paragraphs.len())]
++        .windows(2)
++        .rev()
++        .find_map(boundary);
++    let tail = paragraphs
++        .get(run.end..)
++        .and_then(|tail| tail.windows(2).find_map(boundary));
++    (lead, tail)
++}
++
+ /// 구역 내 문단들의 vertical_pos를 순차적으로 재계산한다.
+ ///
+ /// `start_para`부터 구역 끝까지 각 문단의 vpos를 이전 문단의 vpos_end 기준으로 재계산.
+@@ -7171,6 +7264,8 @@ fn try_reflow_line_segs_impl<S: Storage>(
+ ///   따위)은 점유가 아니므로 종전대로 버린다. 글자 편집은 이 점유를 바꾸지
+ ///   않으므로 초과분을 보존해 잇는다(#8440 — 버리면 다음 표가 앞 표와 겹친다).
+ ///   초과분이 없거나 음수면 종전대로 스타일 gap 만 쓴다.
++///   저장 사다리가 문단 간격을 빼고 적힌 문서(문서 도구가 만든 파일)에서는 다시 잇는 경계도
++///   그 방식을 따른다([`stored_boundaries_around`]).
+ /// - **미변조 연속 경계**: 직전 문단의 delta 를 그대로 캐리해 저장(또는 로드 합성
+ ///   #927) 문단 간격을 정확히 보존한다. 스타일 gap 재유도는 저장 gap 과의
+ ///   오차(px 왕복 절삭 ±1HU, 스타일-저장 불일치)를 밴드 전체에 누적시키고 로드
+@@ -7200,11 +7295,77 @@ pub(crate) fn recalculate_section_vpos(
+     styles: &ResolvedStyleSet,
+     dpi: f64,
+     is_hwp3_variant: bool,
++) {
++    recalculate_section_vpos_with(
++        paragraphs,
++        start_para,
++        ignore_reset_range,
++        start_stored_end,
++        styles,
++        dpi,
++        is_hwp3_variant,
++        true,
++    );
++}
++
++/// 편집이 아니라 불러오기·그리기가 저장 줄을 채우거나 고칠 때의 vpos 재계산.
++///
++/// 저장 사다리의 간격 방식을 잇지 않고 문단 모양의 간격만 쓴다.
++pub(crate) fn recalculate_loaded_section_vpos(
++    paragraphs: &mut [Paragraph],
++    start_para: usize,
++    start_stored_end: Option<i32>,
++    styles: &ResolvedStyleSet,
++    dpi: f64,
++    is_hwp3_variant: bool,
++) {
++    recalculate_section_vpos_with(
++        paragraphs,
++        start_para,
++        None,
++        start_stored_end,
++        styles,
++        dpi,
++        is_hwp3_variant,
++        false,
++    );
++}
++
++#[allow(clippy::too_many_arguments)]
++fn recalculate_section_vpos_with(
++    paragraphs: &mut [Paragraph],
++    start_para: usize,
++    ignore_reset_range: Option<std::ops::Range<usize>>,
++    start_stored_end: Option<i32>,
++    styles: &ResolvedStyleSet,
++    dpi: f64,
++    is_hwp3_variant: bool,
++    keeps_omitted_spacing: bool,
+ ) {
+     if paragraphs.is_empty() || start_para >= paragraphs.len() {
+         return;
+     }
+ 
++    // 저장 사다리가 문단 간격을 빼고 적힌 문서에서는 다시 잇는 경계도 그 방식을 따른다. 경계마다
++    // 제 쪽의 근거를 먼저 본다. HWP3 변환본은 파서가 문단 앞 간격을 vpos 에서 이미 떼어 같은
++    // 등식으로 읽을 수 없다.
++    let run_end = ignore_reset_range
++        .as_ref()
++        .map_or(start_para + 1, |range| range.end.max(start_para + 1));
++    let (lead_boundary, tail_boundary) = if !keeps_omitted_spacing || is_hwp3_variant {
++        (None, None)
++    } else {
++        stored_boundaries_around(
++            paragraphs,
++            start_para..run_end,
++            ignore_reset_range
++                .as_ref()
++                .is_some_and(|range| range.contains(&start_para)),
++            styles,
++            dpi,
++        )
++    };
++
+     // 문단 경계 gap (HWPUNIT) = 앞 문단 spacing_after + 뒤 문단 spacing_before.
+     // recalculate_cell_paragraph_vpos 의 boundary_gaps 와 동일 산식.
+     let boundary_gap = |prev: &Paragraph, curr: &Paragraph| -> i32 {
+@@ -7222,6 +7383,35 @@ pub(crate) fn recalculate_section_vpos(
+             crate::renderer::hwp3_variant_flow_spacing_before(spacing_before, is_hwp3_variant);
+         px_to_hwpunit(spacing_after + spacing_before, dpi)
+     };
++    // 간격을 빼고 적힌 사다리를 다시 잇는 gap. 편집 전 간격(`stored_gap`)이 남아 있고 세 방식 중
++    // 하나면 그대로 지키고, 아니면 이웃 경계의 방식을 따른다.
++    let joined_gap =
++        |prev: &Paragraph, curr: &Paragraph, curr_idx: usize, stored_gap: Option<i32>| -> i32 {
++            let full = boundary_gap(prev, curr);
++            let (near, far) = if curr_idx >= run_end {
++                (tail_boundary, lead_boundary)
++            } else {
++                (lead_boundary, tail_boundary)
++            };
++            let Some(kind @ (StoredBoundary::OmitsAfter | StoredBoundary::LinesOnly)) =
++                near.or(far)
++            else {
++                return full;
++            };
++            let before = styles
++                .para_styles
++                .get(curr.para_shape_id as usize)
++                .map_or(0, |style| {
++                    round_px_to_hwpunit(style.spacing_before.max(0.0), dpi)
++                });
++            match stored_gap {
++                Some(gap) if gap == 0 || gap == before || (gap - full).abs() <= 1 => gap,
++                // 개체가 민 자리는 세 방식으로 읽을 수 없다. 편집이 개체를 바꾸지 않았으니 그대로 둔다.
++                Some(gap) if !(prev.controls.is_empty() && curr.controls.is_empty()) => gap,
++                _ if kind == StoredBoundary::LinesOnly => 0,
++                _ => before,
++            }
++        };
+ 
+     // 줄 전진량 — 로드 경로와 동일한 TAC th-관례. saturating: 조작 파일의 극단
+     // spacing/좌표로 i32 가 넘치지 않게 한다 (release wasm 은 overflow-check 가
+@@ -7330,8 +7520,19 @@ pub(crate) fn recalculate_section_vpos(
+             stored_prev_end.map_or(0, |end| next_vpos - end)
+         } else if para_modified || prev_modified {
+             // 변조 인접 경계 — 이동 후 흐름에 스타일 여백 gap 으로 다시 잇는다.
++            // 방금 만든 문단과 잇는 경계에는 저장 간격이 없다.
++            let stored_prev_end = if is_ignored(pi) {
++                None
++            } else if prev_idx == Some(start_para) && !is_ignored(start_para) {
++                start_stored_end
++            } else if prev_modified {
++                None
++            } else {
++                orig_prev_end
++            };
++            let own_gap = stored_prev_end.map(|end| current_start.saturating_sub(end));
+             let gap = prev_idx
+-                .map(|pp| boundary_gap(&paragraphs[pp], &paragraphs[pi]))
++                .map(|pp| joined_gap(&paragraphs[pp], &paragraphs[pi], pi, own_gap))
+                 .unwrap_or(0);
+             // [#8440] 변조 구간 바로 뒤 원본 문단: 편집 전 저장 경계에서 스타일 gap 을
+             // 넘는 점유(자리차지 개체 높이)를 보존한다.
+@@ -7343,7 +7544,8 @@ pub(crate) fn recalculate_section_vpos(
+                         && !is_ignored(start_para)
+                         && hosts_para_topbottom_object(&paragraphs[pi]) =>
+                 {
+-                    let stored_gap = boundary_gap(&paragraphs[start_para], &paragraphs[pi]);
++                    let stored_gap =
++                        joined_gap(&paragraphs[start_para], &paragraphs[pi], pi, own_gap);
+                     current_start
+                         .saturating_sub(stored_end)
+                         .saturating_sub(stored_gap)
+diff --git a/src/renderer/composer/tests.rs b/src/renderer/composer/tests.rs
+index 6f685ed40..f3b25f49e 100644
+--- a/src/renderer/composer/tests.rs
++++ b/src/renderer/composer/tests.rs
+@@ -2558,3 +2558,106 @@ fn recalculating_vpos_keeps_the_room_of_a_paragraph_without_stored_lines() {
+     assert_eq!(paragraphs[2].line_segs[0].vertical_pos, 5200);
+     assert_eq!(paragraphs[3].line_segs[0].vertical_pos, 6800);
+ }
++
++/// 문서 도구가 만든 파일은 저장 사다리에서 문단 아래 간격을 빼고 적기도 한다. 한 문단을 고친
++/// 뒤에도 그 경계들은 고치지 않은 경계와 같은 방식이어야 한다. 한 사다리에 두 방식이 섞이면
++/// 조판이 다음 문단을 앞에서 빠진 간격만큼 되감는다.
++#[test]
++fn recalculating_vpos_keeps_a_ladder_that_omits_spacing_after() {
++    let para = |vertical_pos, para_shape_id| Paragraph {
++        para_shape_id,
++        line_segs: vec![LineSeg {
++            vertical_pos,
++            line_height: 1000,
++            text_height: 1000,
++            baseline_distance: 850,
++            line_spacing: 500,
++            segment_width: 42520,
++            ..Default::default()
++        }],
++        ..Default::default()
++    };
++    // 0: 아래 353HU. 1: 아래 353HU + 위 100HU. 2: 간격 없음.
++    let style = |before: f64, after: f64| crate::renderer::style_resolver::ResolvedParaStyle {
++        spacing_before: before * 96.0 / 7200.0,
++        spacing_after: after * 96.0 / 7200.0,
++        ..Default::default()
++    };
++    let styles = ResolvedStyleSet {
++        para_styles: vec![style(0.0, 353.0), style(100.0, 353.0), style(0.0, 0.0)],
++        ..Default::default()
++    };
++    let first = |paragraphs: &[Paragraph]| -> Vec<i32> {
++        paragraphs
++            .iter()
++            .map(|para| para.line_segs[0].vertical_pos)
++            .collect()
++    };
++    let recalculate = |paragraphs: &mut [Paragraph], start, fresh, end| {
++        recalculate_section_vpos(paragraphs, start, fresh, end, &styles, 96.0, false)
++    };
++
++    // 간격을 빠뜨린 사다리: 어느 문단을 고쳐도 그대로다. 위 간격은 저장돼 있으니 남는다.
++    let omitted = [
++        para(0, 0),
++        para(1500, 0),
++        para(3100, 1),
++        para(4600, 0),
++        para(6100, 0),
++    ];
++    for start in 0..omitted.len() {
++        let mut edited = omitted.clone();
++        let end = paragraph_flow_end(&edited[start]);
++        recalculate(&mut edited, start, None, end);
++        assert_eq!(first(&edited), [0, 1500, 3100, 4600, 6100], "문단 {start}");
++    }
++    // 줄이 늘면 뒤 문단은 는 만큼만 내려간다.
++    let mut grown = omitted.clone();
++    let end = paragraph_flow_end(&grown[1]);
++    let mut second = grown[1].line_segs[0].clone();
++    second.vertical_pos = 3000;
++    grown[1].line_segs.push(second);
++    recalculate(&mut grown, 1, None, end);
++    assert_eq!(first(&grown), [0, 1500, 4600, 6100, 7600]);
++    // 새 문단도 같은 방식으로 잇는다.
++    let mut split = omitted.to_vec();
++    split.insert(2, para(0, 0));
++    recalculate(&mut split, 1, Some(2..3), None);
++    assert_eq!(first(&split), [0, 1500, 3000, 4600, 6100, 7600]);
++
++    // 위 간격까지 뺀 사다리도 그대로다.
++    let lines_only = [para(0, 0), para(1500, 1), para(3000, 1), para(4500, 0)];
++    for start in 0..lines_only.len() {
++        let mut edited = lines_only.clone();
++        let end = paragraph_flow_end(&edited[start]);
++        recalculate(&mut edited, start, None, end);
++        assert_eq!(first(&edited), [0, 1500, 3000, 4500], "문단 {start}");
++    }
++    // 두 방식이 섞인 사다리는 경계마다 제 방식을 지킨다.
++    let mixed = [
++        para(0, 0),
++        para(1853, 0),
++        para(3706, 0),
++        para(5206, 0),
++        para(6706, 0),
++    ];
++    for start in 0..mixed.len() {
++        let mut edited = mixed.clone();
++        let end = paragraph_flow_end(&edited[start]);
++        recalculate(&mut edited, start, None, end);
++        assert_eq!(first(&edited), [0, 1853, 3706, 5206, 6706], "문단 {start}");
++    }
++
++    // 간격을 담은 사다리는 종전대로 간격을 다시 쓴다.
++    let encoded = [para(0, 0), para(1853, 0), para(3706, 0), para(5559, 0)];
++    for start in 0..encoded.len() {
++        let mut edited = encoded.clone();
++        let end = paragraph_flow_end(&edited[start]);
++        recalculate(&mut edited, start, None, end);
++        assert_eq!(first(&edited), [0, 1853, 3706, 5559], "문단 {start}");
++    }
++    // 아래 간격이 없던 문단에 간격을 준 것은 빠진 간격이 아니다.
++    let mut spaced = [para(0, 2), para(1500, 0), para(3000, 2), para(4500, 2)];
++    recalculate(&mut spaced, 1, None, Some(3000));
++    assert_eq!(first(&spaced), [0, 1500, 3353, 4853]);
++}
+diff --git a/src/renderer/layout/shape_layout.rs b/src/renderer/layout/shape_layout.rs
+index 4cf837533..728f18c9b 100644
+--- a/src/renderer/layout/shape_layout.rs
++++ b/src/renderer/layout/shape_layout.rs
+@@ -3662,10 +3662,9 @@ impl LayoutEngine {
+                 // 리셋은 공통 vpos 재계산기가 보존하며 이전 줄의 끝과 구분한다.
+                 if crate::renderer::composer::paragraph_flow_end(&paragraphs[index]) != previous_end
+                 {
+-                    crate::renderer::composer::recalculate_section_vpos(
++                    crate::renderer::composer::recalculate_loaded_section_vpos(
+                         &mut paragraphs,
+                         index,
+-                        None,
+                         previous_end,
+                         styles,
+                         self.dpi,
+diff --git a/src/renderer/layout/shape_layout/overlay_textbox.rs b/src/renderer/layout/shape_layout/overlay_textbox.rs
+index 6c1294d80..add67559d 100644
+--- a/src/renderer/layout/shape_layout/overlay_textbox.rs
++++ b/src/renderer/layout/shape_layout/overlay_textbox.rs
+@@ -2,8 +2,8 @@
+ 
+ use crate::model::shape::{ShapeObject, TextWrap};
+ use crate::renderer::composer::{
+-    compose_paragraph_in_context, paragraph_flow_end, recalculate_section_vpos, reflow_line_segs,
+-    ParagraphBox,
++    compose_paragraph_in_context, paragraph_flow_end, recalculate_loaded_section_vpos,
++    reflow_line_segs, ParagraphBox,
+ };
+ use crate::renderer::style_resolver::ResolvedStyleSet;
+ use crate::renderer::{hwpunit_to_px, px_to_hwpunit};
+@@ -99,7 +99,7 @@ pub(super) fn prepare(
+         }
+         reflow_line_segs(&mut paragraphs[index], frame, styles, dpi);
+         if paragraph_flow_end(&paragraphs[index]) != old_end {
+-            recalculate_section_vpos(&mut paragraphs, index, None, old_end, styles, dpi, false);
++            recalculate_loaded_section_vpos(&mut paragraphs, index, old_end, styles, dpi, false);
+         }
+     }
+     // 마지막 글줄 뒤의 줄간격은 상자 내용이 아니다. 앞선 줄간격·문단 간격은

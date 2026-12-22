@@ -1,0 +1,122 @@
+diff --git a/src/renderer/typeset/table/scan.rs b/src/renderer/typeset/table/scan.rs
+index 6002a11..451bba8 100644
+--- a/src/renderer/typeset/table/scan.rs
++++ b/src/renderer/typeset/table/scan.rs
+@@ -41,9 +41,32 @@ pub(in crate::renderer::typeset) struct RowBlockCandidate {
+     rowbreak_block_content_exceeds_row_sum: bool,
+ }
+ 
++fn use_row_offsets_at_break(
++    table: &Table,
++    start: usize,
++    end: usize,
++    row: usize,
++    hwp5_source: bool,
++) -> bool {
++    // Keep the opening-row cut (#1486) and the terminal-row cut (#1105).
++    // A stored reset in a middle row must not consume the rows below it
++    // using the full height budget of the merged block.
++    row == start
++        || (hwp5_source
++            && row > start
++            && row + 1 < end
++            && !table.common.treat_as_char
++            && crate::renderer::typeset::rowbreak_row_has_internal_saved_vpos_reset(table, row)
++            && LayoutEngine::stored_row_boxes_exceed_object_frame(table))
++}
++
+ impl RowBlockQuery<'_> {
+     /// 분류는 매 행 원래 시점에 수행한다. 높이 계산은 블록 진입 뒤 별도로 질의한다.
+     pub(in crate::renderer::typeset) fn candidate(&self, r: usize) -> RowBlockCandidate {
++        self.scan_candidate(r, false)
++    }
++
++    fn scan_candidate(&self, r: usize, hwp5_source: bool) -> RowBlockCandidate {
+         let Self {
+             layout_engine,
+             mt,
+@@ -111,12 +134,10 @@ impl RowBlockQuery<'_> {
+             && block_has_any_rowspan
+             && !plain_reflow_block
+             && (rowbreak_has_internal_hard_break || rowbreak_block_content_exceeds_row_sum);
+-        // #1486: hard-break가 rowspan 블록 첫 행의 큰 셀 안에 있을 때만
+-        // 행 시작 y offset을 빼서 아래 행 셀을 다음 조각에 남긴다.
+-        // #1105처럼 hard-break가 뒤 행 셀 안에 있는 블록은 기존 블록 컷을
+-        // 유지해야 첫 조각의 `end_cut`이 한컴 기준과 맞는다.
+-        let rowbreak_use_row_offsets =
+-            rowbreak_rowspan_block && rowbreak_hard_break_row == Some(b_start);
++        let rowbreak_use_row_offsets = rowbreak_rowspan_block
++            && rowbreak_hard_break_row.is_some_and(|row| {
++                use_row_offsets_at_break(table, b_start, b_end, row, hwp5_source)
++            });
+         RowBlockCandidate {
+             b_start,
+             b_end,
+@@ -393,3 +414,54 @@ impl RowBlockQuery<'_> {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::model::paragraph::{LineSeg, Paragraph};
++    use crate::model::table::Cell;
++
++    #[test]
++    fn middle_row_saved_reset_keeps_following_rows() {
++        let mut table = Table {
++            row_count: 3,
++            col_count: 2,
++            ..Default::default()
++        };
++        table.common.height = 4_500;
++        for row in 0..3 {
++            let lines = [0, 1000, 0]
++                .into_iter()
++                .enumerate()
++                .map(|(index, vertical_pos)| LineSeg {
++                    text_start: index as u32,
++                    vertical_pos,
++                    line_height: 1000,
++                    ..Default::default()
++                })
++                .collect();
++            table.cells.push(Cell {
++                row,
++                col: 1,
++                row_span: 1,
++                col_span: 1,
++                height: 3000,
++                paragraphs: vec![Paragraph {
++                    text: "abc".into(),
++                    line_segs: lines,
++                    ..Default::default()
++                }],
++                ..Default::default()
++            });
++        }
++        assert!(use_row_offsets_at_break(&table, 0, 3, 0, false));
++        assert!(!use_row_offsets_at_break(&table, 0, 3, 2, true));
++        assert!(!use_row_offsets_at_break(&table, 0, 3, 1, false));
++        assert!(use_row_offsets_at_break(&table, 0, 3, 1, true));
++        table.common.height = 9_000;
++        assert!(!use_row_offsets_at_break(&table, 0, 3, 1, true));
++        table.common.height = 4_500;
++        table.cells[1].paragraphs[0].line_segs[2].vertical_pos = 2_000;
++        assert!(!use_row_offsets_at_break(&table, 0, 3, 1, true));
++    }
++}
+diff --git a/src/renderer/typeset/table/scan/runner.rs b/src/renderer/typeset/table/scan/runner.rs
+index 3ff17a9..7344334 100644
+--- a/src/renderer/typeset/table/scan/runner.rs
++++ b/src/renderer/typeset/table/scan/runner.rs
+@@ -160,7 +160,7 @@ impl TypesetEngine {
+                     .map(|height| (v.cursor_row, height)),
+                 straddle_page_bands,
+             };
+-            let block = block_query.candidate(r);
++            let block = block_query.scan_candidate(r, st.profile.hwp5_stored_pagination_layout());
+             // 이월 게이트(`prepare`)가 확정한 첫 조각의 0행 컷을 그대로 소비한다.
+             // 표 중간의 묶음과 잔여에 통째로 드는 묶음은 기존 보호를 그대로 둔다.
+             let protected_block_cuts_after_first_row = v.opening_block_cuts_after_first_row

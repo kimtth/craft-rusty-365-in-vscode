@@ -1,0 +1,75 @@
+From 0d7b36acbdc487dd094aec225a41a3972434f382 Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 11:17:08 +0900
+Subject: [PATCH] fix(styles): keep a restyled paragraph's place in the line
+ ladder (0074)
+
+reflow_body_paragraph (style applied or changed, numbering) cleared the paragraph's lines
+and laid them again from vpos 0, and nothing chained them to the paragraph before. A quiz
+whose choice style was changed after it was given saved its questions at 0 under a text
+at 52462; the stored ladder then split the last question of a column three lines past
+the foot of the column after a reopen (Hangul laid it out right).
+
+Keep the stored origin of the first line and chain the paragraphs after it, as the
+character-shape path does.
+---
+ src/document_core/commands/formatting.rs | 33 ++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/src/document_core/commands/formatting.rs b/src/document_core/commands/formatting.rs
+index 33ade00d72..dcc3411e27 100644
+--- a/src/document_core/commands/formatting.rs
++++ b/src/document_core/commands/formatting.rs
+@@ -2568,16 +2568,49 @@ impl DocumentCore {
+         let styles = self.resolve_render_styles();
+         let paragraph_box =
+             body_paragraph_box_for_para_shape(self, sec_idx, para_idx, para_shape_id, &styles);
++        let mut stored_end = None;
+         if let Some(para) = self
+             .document
+             .sections
+             .get_mut(sec_idx)
+             .and_then(|s| s.paragraphs.get_mut(para_idx))
+         {
++            // 다시 짠 줄은 문단 안 원점(vpos 0)에서 시작한다. 저장 위치를 버리면 앞 문단이
++            // 큰 vpos 를 가진 자리에서 그 0 이 "저장된 쪽·단 되감김"으로 읽혀 다시 열 때 쪽·단이
++            // 일찍 나뉜다(스타일을 고친 형성평가 문항). 글자 모양 경로처럼 저장 원점을 지키고
++            // 뒤 문단을 잇는다.
++            stored_end = paragraph_flow_end(para);
++            let stored_first = para.line_segs.first().map(|line| line.vertical_pos);
+             para.line_segs.clear();
+             reflow_line_segs(para, paragraph_box, &styles, self.dpi);
++            if let (Some(stored_first), Some(new_first)) = (
++                stored_first,
++                para.line_segs.first().map(|line| line.vertical_pos),
++            ) {
++                let shift = stored_first - new_first;
++                for line in &mut para.line_segs {
++                    line.vertical_pos += shift;
++                }
++            }
+         }
+         self.fit_cell_grid(sec_idx, para_idx, &styles);
++        if self
++            .document
++            .sections
++            .get(sec_idx)
++            .is_some_and(|s| para_idx < s.paragraphs.len())
++        {
++            let hwp3 = self.document.layout_profile().hwp3_layout();
++            recalculate_section_vpos(
++                &mut self.document.sections[sec_idx].paragraphs,
++                para_idx,
++                None,
++                stored_end,
++                &styles,
++                self.dpi,
++                hwp3,
++            );
++        }
+     }
+ 
+     /// 구역의 본문 문단 전부를 현재 용지/단 기준으로 다시 접는다 — 쪽 설정이 바뀌어 본문
+-- 
+2.52.0.windows.1
+

@@ -1,0 +1,201 @@
+diff --git a/src/document_core/commands/text_editing.rs b/src/document_core/commands/text_editing.rs
+index 5bc5185..cb29bb1 100644
+--- a/src/document_core/commands/text_editing.rs
++++ b/src/document_core/commands/text_editing.rs
+@@ -25,7 +25,7 @@ use crate::renderer::pagination::PageItem;
+ use crate::renderer::style_resolver::ResolvedStyleSet;
+ 
+ mod stored_vertical_frame;
+-use stored_vertical_frame::StoredVerticalFrame;
++use stored_vertical_frame::{StoredVerticalFrame, WidowContinuation};
+ 
+ /// 복사와 같은 경계로 지울 개체를 먼저 검증하여 실패 시 원문을 지킨다.
+ fn boundary_controls_to_delete(
+@@ -2071,6 +2071,21 @@ impl DocumentCore {
+         // 본문: 열 상자를 그대로 넘긴다. 이 자리가 대화형 편집의 관문이고,
+         // 종전에 두 끝점을 버려 `column_start=0` 을 발행했던 지점이다.
+         let column_width = col_area.width;
++        let profile = self.effective_layout_profile();
++        let continuation = if profile.hwpx_container()
++            && !profile.hwp5_origin_hwpx()
++            && !profile.hwp3_layout()
++            && layout.column_areas.len() == 1
++            && para_style.is_some_and(|style| {
++                style.widow_orphan && !style.keep_lines && !style.page_break_before
++            }) {
++            WidowContinuation::capture(
++                para,
++                crate::renderer::px_to_hwpunit(layout.body_area.height, self.dpi),
++            )
++        } else {
++            None
++        };
+         reflow_line_segs(
+             &mut self.document.sections[section_idx].paragraphs[para_idx],
+             ParagraphBox::body_for_style(column_width, para_style, self.dpi),
+@@ -2087,6 +2102,9 @@ impl DocumentCore {
+             &self.styles,
+             self.dpi,
+         );
++        if let Some(continuation) = continuation {
++            continuation.apply(&mut document.sections[section_idx].paragraphs[para_idx]);
++        }
+     }
+ 
+     /// 본문 문단을 다시 짠 서식 편집 뒤에 원고지 구역이면 칸 수로 다시 나눈다.
+diff --git a/src/document_core/commands/text_editing/stored_vertical_frame.rs b/src/document_core/commands/text_editing/stored_vertical_frame.rs
+index 38fcdbe..e226a32 100644
+--- a/src/document_core/commands/text_editing/stored_vertical_frame.rs
++++ b/src/document_core/commands/text_editing/stored_vertical_frame.rs
+@@ -1,6 +1,80 @@
+ //! 텍스트 편집이 원본 줄의 수직 프레임을 실제로 바꿨는지 확인한다.
+ 
+-use crate::model::paragraph::{LineSeg, Paragraph};
++use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
++
++/// A plain paragraph that sent its last two rows to the next page to avoid a
++/// widow. Reflow replaces text boundaries, but an unchanged vertical grid
++/// still needs the page origin before the following paragraph is positioned.
++pub(super) struct WidowContinuation {
++    count: usize,
++    first: i32,
++    height: i32,
++    spacing: i32,
++}
++
++impl WidowContinuation {
++    pub(super) fn capture(para: &Paragraph, body_height: i32) -> Option<Self> {
++        let rows = &para.line_segs;
++        let count = rows.len();
++        if count < 4
++            || rows[count - 2].vertical_pos != 0
++            || rows[count - 1].is_first_line_of_page()
++            || para.column_type != ColumnBreakType::None
++            || !para.controls.is_empty()
++            || para.cell_format_vpos_dirty
++            || para
++                .source_line_seg_vertical_pos
++                .as_ref()
++                .is_some_and(|source| {
++                    source
++                        .iter()
++                        .copied()
++                        .ne(rows.iter().map(|row| row.vertical_pos))
++                })
++        {
++            return None;
++        }
++        let frame = Self {
++            count,
++            first: rows[0].vertical_pos,
++            height: rows[0].line_height,
++            spacing: rows[0].line_spacing,
++        };
++        if frame.first < 0 || frame.height <= 0 || frame.spacing < 0 || !frame.matches(rows, true) {
++            return None;
++        }
++        let step = i64::from(frame.height) + i64::from(frame.spacing);
++        let penultimate_bottom =
++            i64::from(rows[count - 3].vertical_pos) + step + i64::from(frame.height);
++        (penultimate_bottom <= i64::from(body_height)
++            && penultimate_bottom + step > i64::from(body_height))
++        .then_some(frame)
++    }
++
++    fn matches(&self, rows: &[LineSeg], continued: bool) -> bool {
++        let mut expected = i64::from(self.first);
++        rows.len() == self.count
++            && rows.iter().enumerate().all(|(index, row)| {
++                if continued && index == self.count - 2 {
++                    expected = 0;
++                }
++                let same = i64::from(row.vertical_pos) == expected
++                    && row.line_height == self.height
++                    && row.text_height == self.height
++                    && row.line_spacing == self.spacing
++                    && row.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0;
++                expected += i64::from(self.height) + i64::from(self.spacing);
++                same
++            })
++    }
++
++    pub(super) fn apply(&self, para: &mut Paragraph) {
++        if self.matches(&para.line_segs, false) {
++            para.line_segs[self.count - 2].vertical_pos = 0;
++            para.line_segs[self.count - 1].vertical_pos = self.height + self.spacing;
++        }
++    }
++}
+ 
+ #[derive(PartialEq, Eq)]
+ pub(super) struct StoredVerticalFrame {
+@@ -42,3 +116,69 @@ impl StoredVerticalFrame {
+         Self::capture(paragraph).as_ref() == Some(self)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::renderer::composer::{paragraph_flow_end, recalculate_section_vpos};
++    use crate::renderer::style_resolver::ResolvedStyleSet;
++
++    fn rows(positions: &[i32]) -> Vec<LineSeg> {
++        positions
++            .iter()
++            .enumerate()
++            .map(|(index, &vertical_pos)| LineSeg {
++                text_start: (index * 8) as u32,
++                vertical_pos,
++                line_height: 1000,
++                text_height: 1000,
++                line_spacing: 1000,
++                tag: LineSeg::TAG_SINGLE_SEGMENT_LINE,
++                ..Default::default()
++            })
++            .collect()
++    }
++
++    #[test]
++    fn body_widow_reflow_keeps_next_paragraph_on_the_continuation_page() {
++        let mut paragraphs = [Paragraph::default(), Paragraph::default()];
++        paragraphs[0].line_segs = rows(&[1200, 3200, 5200, 0, 2000]);
++        paragraphs[1].line_segs = rows(&[4000, 6000]);
++        let old_end = paragraph_flow_end(&paragraphs[0]);
++        let frame = WidowContinuation::capture(&paragraphs[0], 9250).unwrap();
++        paragraphs[0].line_segs = rows(&[1200, 3200, 5200, 7200, 9200]);
++        paragraphs[0].line_segs[4].text_start += 1;
++        frame.apply(&mut paragraphs[0]);
++        recalculate_section_vpos(
++            &mut paragraphs,
++            0,
++            None,
++            old_end,
++            &ResolvedStyleSet::default(),
++            96.0,
++            false,
++        );
++        assert_eq!(paragraphs[0].line_segs[3].vertical_pos, 0);
++        assert_eq!(paragraphs[0].line_segs[4].vertical_pos, 2000);
++        assert_eq!(paragraphs[0].line_segs[4].text_start, 33);
++        assert_eq!(paragraphs[1].line_segs, rows(&[4000, 6000]));
++    }
++
++    #[test]
++    fn body_widow_reflow_does_not_reuse_changed_or_synthetic_rows() {
++        let mut para = Paragraph::default();
++        para.line_segs = rows(&[1200, 3200, 5200, 0, 2000]);
++        let frame = WidowContinuation::capture(&para, 9250).unwrap();
++        assert!(WidowContinuation::capture(&para, 8000).is_none());
++        assert!(WidowContinuation::capture(&para, 11000).is_none());
++        para.line_segs[1].tag |= LineSeg::TAG_IMPLEMENTATION_PROPERTY;
++        assert!(WidowContinuation::capture(&para, 9250).is_none());
++        para.line_segs = rows(&[1200, 3200, 5200, 7200]);
++        frame.apply(&mut para);
++        assert_eq!(para.line_segs[3].vertical_pos, 7200);
++        para.line_segs = rows(&[1200, 3200, 5200, 7200, 9200]);
++        para.line_segs[4].line_height += 1;
++        frame.apply(&mut para);
++        assert_eq!(para.line_segs[3].vertical_pos, 7200);
++    }
++}

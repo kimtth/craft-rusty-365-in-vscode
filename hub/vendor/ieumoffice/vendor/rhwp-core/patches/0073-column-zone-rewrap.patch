@@ -1,0 +1,284 @@
+From cd0ffc4a1970576262696fe6be36d3b1a0e906b1 Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 09:36:44 +0900
+Subject: [PATCH] fix(columns): wrap a column zone at its own width and keep
+ its lines in one ladder (0073)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Wrapping the body again (page setup, a column-setting break) used the first column
+definition of the section, so after a 다단 설정 나누기 the paragraphs of a two-column
+zone were wrapped and saved at the width of the page. The rewrapped lines also all
+started at vpos 0; later edits re-chained only the paragraphs they touched, and a 0
+left after a large vpos was read back as a stored column or page reset, so a reopened
+quiz broke its columns early (Hangul ignores the stored positions and lays it out right).
+
+- rewrap_body_range wraps each paragraph at the width of its own zone and chains the
+  rewrapped range onto the paragraph before it, with no resets.
+- set_column_def_at rewraps only its zone.
+- Style, paragraph-shape and character-shape edits measure the paragraph's zone.
+- getColumnDefAt(section, para) reads the columns of the zone a paragraph is in.
+---
+ src/document_core/commands/column_zone.rs | 20 +++++-
+ src/document_core/commands/formatting.rs  | 77 ++++++++++++++++++++---
+ src/wasm_api.rs                           | 34 +++++++---
+ 3 files changed, 112 insertions(+), 19 deletions(-)
+
+diff --git a/src/document_core/commands/column_zone.rs b/src/document_core/commands/column_zone.rs
+index 2dd7439d0e..6dd7447044 100644
+--- a/src/document_core/commands/column_zone.rs
++++ b/src/document_core/commands/column_zone.rs
+@@ -92,7 +92,9 @@ impl DocumentCore {
+                     return Err(refuse("첫 문단의 단은 setColumnDef 로 바꿉니다"));
+                 }
+                 if !para.controls.is_empty() {
+-                    return Err(refuse("개체가 있는 문단에는 다단 설정 나누기를 두지 않습니다"));
++                    return Err(refuse(
++                        "개체가 있는 문단에는 다단 설정 나누기를 두지 않습니다",
++                    ));
+                 }
+                 para.column_type = ColumnBreakType::MultiColumn;
+                 para.controls.insert(
+@@ -137,9 +139,21 @@ impl DocumentCore {
+             }
+         }
+ 
+-        // 단 폭이 바뀐 문단의 줄을 새 폭으로 다시 나누고 쪽을 다시 짠다.
++        // 이 단 구역(다음 다단 설정 나누기 앞까지)의 줄만 새 폭으로 다시 나누고 쪽을 다시
++        // 짠다. 구역 앞 문단과 뒤 구역의 저장 줄은 그대로 둔다.
+         section.raw_stream = None;
+-        self.reflow_body_paragraphs_in_section(section_idx);
++        let zone_end = section
++            .paragraphs
++            .iter()
++            .enumerate()
++            .skip(para_idx + 1)
++            .find(|(_, p)| {
++                p.controls
++                    .iter()
++                    .any(|c| matches!(c, Control::ColumnDef(_)))
++            })
++            .map_or(section.paragraphs.len(), |(i, _)| i);
++        self.rewrap_body_range(section_idx, para_idx..zone_end);
+         self.rebuild_section(section_idx);
+         Ok(format!("{{\"ok\":true,\"para\":{}}}", para_idx))
+     }
+diff --git a/src/document_core/commands/formatting.rs b/src/document_core/commands/formatting.rs
+index 0f51fe0f93..33ade00d72 100644
+--- a/src/document_core/commands/formatting.rs
++++ b/src/document_core/commands/formatting.rs
+@@ -99,6 +99,7 @@ pub(super) fn cell_para_shape_affects_vpos(
+ fn body_paragraph_box_for_para_shape(
+     core: &DocumentCore,
+     sec_idx: usize,
++    para_idx: usize,
+     para_shape_id: u16,
+     styles: &ResolvedStyleSet,
+ ) -> ParagraphBox {
+@@ -106,7 +107,8 @@ fn body_paragraph_box_for_para_shape(
+         return ParagraphBox::content(0..1);
+     };
+     let page_def = &section.section_def.page_def;
+-    let column_def = DocumentCore::find_initial_column_def(&section.paragraphs);
++    // 그 문단이 놓인 단 구역의 단 정의 — 다단 설정 나누기 뒤 문단은 구역 첫 단 정의가 아니다.
++    let column_def = DocumentCore::find_column_def_for_paragraph(&section.paragraphs, para_idx);
+     let layout = PageLayoutInfo::from_page_def(page_def, &column_def, core.dpi);
+     let col_width = layout
+         .column_areas
+@@ -1232,7 +1234,8 @@ impl DocumentCore {
+             let styles = self.resolve_render_styles();
+             let section = &self.document.sections[sec_idx];
+             let page_def = &section.section_def.page_def;
+-            let column_def = DocumentCore::find_initial_column_def(&section.paragraphs);
++            let column_def =
++                DocumentCore::find_column_def_for_paragraph(&section.paragraphs, para_idx);
+             let layout = PageLayoutInfo::from_page_def(page_def, &column_def, self.dpi);
+             let col_width = layout
+                 .column_areas
+@@ -1309,7 +1312,8 @@ impl DocumentCore {
+         let available_box = {
+             let section = &self.document.sections[sec_idx];
+             let page_def = &section.section_def.page_def;
+-            let column_def = DocumentCore::find_initial_column_def(&section.paragraphs);
++            let column_def =
++                DocumentCore::find_column_def_for_paragraph(&section.paragraphs, para_idx);
+             let layout = PageLayoutInfo::from_page_def(page_def, &column_def, self.dpi);
+             let col_width = layout
+                 .column_areas
+@@ -1866,7 +1870,8 @@ impl DocumentCore {
+             let styles = self.resolve_render_styles();
+             let section = &self.document.sections[sec_idx];
+             let page_def = &section.section_def.page_def;
+-            let column_def = DocumentCore::find_initial_column_def(&section.paragraphs);
++            let column_def =
++                DocumentCore::find_column_def_for_paragraph(&section.paragraphs, para_idx);
+             let layout = PageLayoutInfo::from_page_def(page_def, &column_def, self.dpi);
+             let col_width = layout
+                 .column_areas
+@@ -1949,7 +1954,8 @@ impl DocumentCore {
+         let available_box = {
+             let section = &self.document.sections[sec_idx];
+             let page_def = &section.section_def.page_def;
+-            let column_def = DocumentCore::find_initial_column_def(&section.paragraphs);
++            let column_def =
++                DocumentCore::find_column_def_for_paragraph(&section.paragraphs, para_idx);
+             let layout = PageLayoutInfo::from_page_def(page_def, &column_def, self.dpi);
+             let col_width = layout
+                 .column_areas
+@@ -2561,7 +2567,7 @@ impl DocumentCore {
+         };
+         let styles = self.resolve_render_styles();
+         let paragraph_box =
+-            body_paragraph_box_for_para_shape(self, sec_idx, para_shape_id, &styles);
++            body_paragraph_box_for_para_shape(self, sec_idx, para_idx, para_shape_id, &styles);
+         if let Some(para) = self
+             .document
+             .sections
+@@ -2591,13 +2597,57 @@ impl DocumentCore {
+     /// 분할 1줄 그대로인 꼬리말이 본문을 절반으로 좁힌 뒤에도 렌더에서 386.7px 로 본문
+     /// 오른쪽 끝(396.9px) 안에 들어온다 (samples/hwp3-sample19-hwp5.hwp).
+     pub(crate) fn reflow_body_paragraphs_in_section(&mut self, sec_idx: usize) {
++        let len = self
++            .document
++            .sections
++            .get(sec_idx)
++            .map_or(0, |section| section.paragraphs.len());
++        self.rewrap_body_range(sec_idx, 0..len);
++    }
++
++    /// 본문 문단 `range` 를 각 문단이 속한 단 구역의 폭으로 다시 접고, 그 줄 위치를 앞
++    /// 문단에 잇는다.
++    ///
++    /// 폭은 문단마다 그 문단까지의 마지막 단 정의(다단 설정 나누기)를 따른다. 구역 첫 단
++    /// 정의 하나로 접으면 1단 머리 아래 2단 구역의 문단이 쪽 전체 폭으로 접혀 저장된다.
++    ///
++    /// 다시 접은 줄은 문단 안 원점(vpos 0)에서 시작한다. 그대로 두면 앞 문단이 큰 vpos 를
++    /// 가진 자리에서 0 이 "저장된 쪽·단 되감김"으로 읽혀, 나중에 일부 문단만 다시
++    /// 이어지면 남은 0 들이 다시 열 때 가짜 단·쪽 나눔이 된다. 그래서 범위 전체를 되감김
++    /// 없이 앞 문단에 잇는다 — 쪽·단은 조판기가 높이로 다시 나눈다.
++    pub(crate) fn rewrap_body_range(&mut self, sec_idx: usize, range: std::ops::Range<usize>) {
++        use crate::model::control::Control;
++
+         let styles = self.resolve_render_styles();
+         let dpi = self.dpi;
+-        let wrap_width = self.body_wrap_width(sec_idx);
++        let hwp3 = self.document.layout_profile().hwp3_layout();
+         let Some(section) = self.document.sections.get_mut(sec_idx) else {
+             return;
+         };
+-        for para in section.paragraphs.iter_mut() {
++        let end = range.end.min(section.paragraphs.len());
++        if range.start >= end {
++            return;
++        }
++        let page_def = section.section_def.page_def.clone();
++        let zone_width = |column_def: &crate::model::page::ColumnDef| {
++            let layout = PageLayoutInfo::from_page_def(&page_def, column_def, dpi);
++            layout
++                .column_areas
++                .first()
++                .map(|a| a.width)
++                .unwrap_or(layout.body_area.width)
++        };
++        let mut wrap_width = zone_width(&DocumentCore::find_column_def_for_paragraph(
++            &section.paragraphs,
++            range.start,
++        ));
++        for para in section.paragraphs[range.start..end].iter_mut() {
++            if let Some(column_def) = para.controls.iter().rev().find_map(|c| match c {
++                Control::ColumnDef(cd) => Some(cd),
++                _ => None,
++            }) {
++                wrap_width = zone_width(column_def);
++            }
+             // 영역 폭에서 그 문단의 좌우 여백을 빼는 일은
+             // `ParagraphBox::body_for_style` 하나가 소유한다 — 여기서 같은 뺄셈을
+             // 다시 하면 본문 상자의 주인이 둘이 된다. 폭이 남지 않는 문단은
+@@ -2610,9 +2660,18 @@ impl DocumentCore {
+             para.line_segs.clear();
+             reflow_line_segs(para, paragraph_box, &styles, dpi);
+         }
+-        for para_idx in 0..self.document.sections[sec_idx].paragraphs.len() {
++        for para_idx in range.start..end {
+             self.fit_cell_grid(sec_idx, para_idx, &styles);
+         }
++        recalculate_section_vpos(
++            &mut self.document.sections[sec_idx].paragraphs,
++            range.start,
++            Some(range.start..end),
++            None,
++            &styles,
++            dpi,
++            hwp3,
++        );
+     }
+ 
+     /// 이 구역의 본문 문단이 접히는 폭 (px) — 단이 나뉘어 있으면 첫 단 폭, 아니면 본문 상자 폭.
+diff --git a/src/wasm_api.rs b/src/wasm_api.rs
+index 3cfbd86010..e686ee5f29 100644
+--- a/src/wasm_api.rs
++++ b/src/wasm_api.rs
+@@ -1819,13 +1819,36 @@ impl HwpDocument {
+             .sections
+             .get(section_idx as usize)
+             .ok_or_else(|| JsValue::from_str("구역 인덱스 범위 초과"))?;
+-        let col_def = HwpDocument::find_initial_column_def(&sec.paragraphs);
++        Ok(Self::column_def_json(
++            &HwpDocument::find_initial_column_def(&sec.paragraphs),
++        ))
++    }
++
++    /// 한 문단이 놓인 단 구역의 다단 설정을 JSON으로 반환한다 — 그 문단까지의 마지막
++    /// 단 정의(다단 설정 나누기)를 따른다. 꼴은 `getColumnDef` 와 같다.
++    #[wasm_bindgen(js_name = getColumnDefAt)]
++    pub fn get_column_def_at(&self, section_idx: u32, para_idx: u32) -> Result<String, JsValue> {
++        let sec = self
++            .core
++            .document
++            .sections
++            .get(section_idx as usize)
++            .ok_or_else(|| JsValue::from_str("구역 인덱스 범위 초과"))?;
++        if para_idx as usize >= sec.paragraphs.len() {
++            return Err(JsValue::from_str("문단 인덱스 범위 초과"));
++        }
++        Ok(Self::column_def_json(
++            &HwpDocument::find_column_def_for_paragraph(&sec.paragraphs, para_idx as usize),
++        ))
++    }
++
++    fn column_def_json(col_def: &crate::model::page::ColumnDef) -> String {
+         let col_type = match col_def.column_type {
+             crate::model::page::ColumnType::Normal => 0,
+             crate::model::page::ColumnType::Distribute => 1,
+             crate::model::page::ColumnType::Parallel => 2,
+         };
+-        Ok(format!(
++        format!(
+             concat!(
+                 "{{\"columnCount\":{},\"columnType\":{},\"sameWidth\":{},\"spacing\":{},",
+                 "\"separatorType\":{},\"separatorWidth\":{},\"separatorColor\":\"{}\"}}",
+@@ -1837,7 +1860,7 @@ impl HwpDocument {
+             col_def.separator_type,
+             col_def.separator_width,
+             crate::document_core::helpers::color_ref_to_css(col_def.separator_color),
+-        ))
++        )
+     }
+ 
+     /// 문서 정보를 JSON 문자열로 반환한다.
+@@ -3549,10 +3572,7 @@ impl HwpDocument {
+                 .get(section_idx as usize)
+                 .and_then(|section| section.paragraphs.get(para_idx as usize))
+                 .ok_or_else(|| {
+-                    JsValue::from_str(&format!(
+-                        "문단 {}:{} 범위 초과",
+-                        section_idx, para_idx
+-                    ))
++                    JsValue::from_str(&format!("문단 {}:{} 범위 초과", section_idx, para_idx))
+                 })?
+         } else {
+             let path = DocumentCore::parse_cell_path(path_json)?;
+-- 
+2.52.0.windows.1
+

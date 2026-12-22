@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>CraftHub</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="shell.css">
+</head>
+<body>
+  <header id="strip">
+    <div id="logo" aria-hidden="true"><b>C</b></div>
+    <div id="tabs" role="tablist" aria-label="열린 문서"></div>
+    <button id="new-tab" class="icon-button" title="새 문서 또는 파일 열기" aria-label="새 문서 또는 파일 열기"><span data-icon="add"></span></button>
+    <div class="grow"></div>
+    <button id="find" title="검색 또는 명령"><span data-icon="search"></span><span>검색 또는 명령</span><kbd>Ctrl K</kbd></button>
+    <button id="split" class="icon-button" title="두 문서 나란히 보기" aria-label="두 문서 나란히 보기"><span data-icon="split"></span></button>
+    <button id="dock" class="icon-button" title="문서 옆에 채팅 열기" aria-label="문서 옆에 채팅 열기"><span data-icon="right_panel_open"></span></button>
+    <div id="window">
+      <button data-window="minimize" title="최소화" aria-label="최소화"><span data-icon="minimize"></span></button>
+      <button data-window="maximize" title="최대화" aria-label="최대화"><span data-icon="crop_square"></span></button>
+      <button data-window="close" title="닫기" aria-label="닫기"><span data-icon="close"></span></button>
+    </div>
+  </header>
+  <nav id="rail" aria-label="앱">
+    <div id="places"></div>
+    <button id="settings" class="icon-button" title="설정" aria-label="설정"><span data-icon="settings"></span></button>
+  </nav>
+  <main id="main"><section id="page" class="island"></section></main>
+  <div id="notice" role="status" hidden></div>
+  <dialog id="ask"><form method="dialog"><h2></h2><p></p><div class="actions"></div></form></dialog>
+  <dialog id="options"></dialog>
+  <dialog id="palette"></dialog>
+  <script type="module" src="shell.js"></script>
+</body>
+</html>

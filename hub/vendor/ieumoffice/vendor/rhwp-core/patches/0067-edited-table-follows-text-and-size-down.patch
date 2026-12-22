@@ -1,0 +1,925 @@
+From c6341cb74c26d401992bf2f0ad59e64f523cd77a Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 20:41:16 +0900
+Subject: [PATCH] fix(layout): an edited table follows its text and its size
+ down (0067)
+
+In an editing session every row was floored at the height it was drawn at when
+the file was opened, and the floor came down only with the cells' stored height
+(0041). A smaller line spacing left the rows tall and empty, the file stored
+that height, and opening it again stretched the rows to it. A floating table
+stored taller than its rows could not be made shorter at all.
+
+- Rows whose cell text this engine wrapped again lower their floor by what the
+  content lost.
+- After an edit changes a floating table's stored height, the rows keep only the
+  stretch that height leaves, and are not stretched to it proportionally again.
+- A floating table whose text got shorter stores the lower height after
+  pagination; treat-as-char tables already do (sync_tac_host_rows, 0066).
+- A text-only floating table stored more than 1.1 times taller than its rows
+  need opens at its rows: Hangul 2024 does not stretch rows to a floating
+  table's stored height.
+- When a treat-as-char table gets shorter, stored line positions that start
+  again on a new page stay; moving them stored negative positions and the saved
+  file opened with another page count.
+---
+ .../commands/document/grown_table_heights.rs  |  12 +-
+ src/document_core/commands/formatting.rs      |  13 +-
+ src/document_core/tac_host_rows.rs            | 205 ++++++++++++++++--
+ src/renderer/height_measurer.rs               | 197 ++++++++++++++++-
+ src/renderer/layout/table_layout.rs           |  10 +
+ .../inline_table_shrink_keeps_page_rewinds.rs |  89 ++++++++
+ tests/cases/issue_6714_signed_table_offset.rs |   1 +
+ 7 files changed, 490 insertions(+), 37 deletions(-)
+ create mode 100644 tests/cases/inline_table_shrink_keeps_page_rewinds.rs
+
+diff --git a/src/document_core/commands/document/grown_table_heights.rs b/src/document_core/commands/document/grown_table_heights.rs
+index 4f2dea959..5eb6454e3 100644
+--- a/src/document_core/commands/document/grown_table_heights.rs
++++ b/src/document_core/commands/document/grown_table_heights.rs
+@@ -33,15 +33,9 @@ fn has_reflowed_cell_text(table: &Table) -> bool {
+         .cells
+         .iter()
+         .flat_map(|cell| &cell.paragraphs)
+-        .any(|paragraph| {
+-            // 재조판은 저장 태그를 보존하면서 새 줄·공백 규칙을 함께 발행할 수도 있다.
+-            // 그 발행 출처를 소비해야 중첩 셀의 정상 저장 태그를 미편집으로 오인하지 않는다.
+-            paragraph
+-                .layout_space_metrics
+-                .iter()
+-                .zip(&paragraph.line_segs)
+-                .any(|((start, _), line)| *start == line.text_start)
+-        })
++        // 재조판은 저장 태그를 보존하면서 새 줄·공백 규칙을 함께 발행할 수도 있다.
++        // 그 발행 출처를 소비해야 중첩 셀의 정상 저장 태그를 미편집으로 오인하지 않는다.
++        .any(crate::renderer::height_measurer::paragraph_lines_reflowed)
+ }
+ 
+ impl DocumentCore {
+diff --git a/src/document_core/commands/formatting.rs b/src/document_core/commands/formatting.rs
+index 73bd31d50..de2a4d475 100644
+--- a/src/document_core/commands/formatting.rs
++++ b/src/document_core/commands/formatting.rs
+@@ -1442,11 +1442,14 @@ impl DocumentCore {
+         control_idx: usize,
+     ) {
+         let key = (sec_idx, parent_para_idx, control_idx);
+-        if self
+-            .tac_table_height(sec_idx, parent_para_idx, control_idx)
+-            .is_some()
+-            && !self.pending_format_tac_host_rows.contains(&key)
+-        {
++        let is_table = self
++            .document
++            .sections
++            .get(sec_idx)
++            .and_then(|section| section.paragraphs.get(parent_para_idx))
++            .and_then(|para| para.controls.get(control_idx))
++            .is_some_and(|control| matches!(control, crate::model::control::Control::Table(_)));
++        if is_table && !self.pending_format_tac_host_rows.contains(&key) {
+             self.pending_format_tac_host_rows.push(key);
+         }
+     }
+diff --git a/src/document_core/tac_host_rows.rs b/src/document_core/tac_host_rows.rs
+index f87ea94fe..703e04665 100644
+--- a/src/document_core/tac_host_rows.rs
++++ b/src/document_core/tac_host_rows.rs
+@@ -17,8 +17,8 @@ use crate::renderer::px_to_hwpunit;
+ /// px 왕복 반올림 오차는 높이 변화로 보지 않는다.
+ const ROUNDING_HU: i64 = 10;
+ 
+-/// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 높이 px).
+-pub(crate) type TacHostRowCandidate = (usize, usize, usize, f64);
++/// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 높이 px, 그때의 표 선언 높이).
++pub(crate) type TacHostRowCandidate = (usize, usize, usize, f64, u32);
+ 
+ impl DocumentCore {
+     /// 이번 쪽 나누기에서 다시 잴, 바뀐 문단의 글자처럼 취급 표와 직전 측정 높이.
+@@ -38,7 +38,7 @@ impl DocumentCore {
+                     continue;
+                 }
+                 for (control_idx, control) in para.controls.iter().enumerate() {
+-                    if !matches!(control, Control::Table(table) if table.common.treat_as_char) {
++                    if !matches!(control, Control::Table(_)) {
+                         continue;
+                     }
+                     if let Some(previous) = measured.get_measured_table(para_idx, control_idx) {
+@@ -47,6 +47,7 @@ impl DocumentCore {
+                             para_idx,
+                             control_idx,
+                             previous.total_height,
++                            previous.session_rows.stored_height,
+                         ));
+                     }
+                 }
+@@ -57,7 +58,7 @@ impl DocumentCore {
+         for &(section_idx, para_idx, control_idx) in &self.pending_format_tac_host_rows {
+             if candidates
+                 .iter()
+-                .any(|&(s, p, c, _)| (s, p, c) == (section_idx, para_idx, control_idx))
++                .any(|&(s, p, c, _, _)| (s, p, c) == (section_idx, para_idx, control_idx))
+             {
+                 continue;
+             }
+@@ -66,7 +67,13 @@ impl DocumentCore {
+                 .get(section_idx)
+                 .and_then(|measured| measured.get_measured_table(para_idx, control_idx))
+             {
+-                candidates.push((section_idx, para_idx, control_idx, previous.total_height));
++                candidates.push((
++                    section_idx,
++                    para_idx,
++                    control_idx,
++                    previous.total_height,
++                    previous.session_rows.stored_height,
++                ));
+             }
+         }
+         candidates
+@@ -78,7 +85,7 @@ impl DocumentCore {
+         self.pending_format_tac_host_rows.clear();
+         let rounding = crate::renderer::hwpunit_to_px(ROUNDING_HU as i32, self.dpi);
+         let mut changed = false;
+-        for &(section_idx, para_idx, control_idx, previous) in candidates {
++        for &(section_idx, para_idx, control_idx, previous, stored) in candidates {
+             let Some(current) = self
+                 .measured_sections
+                 .get(section_idx)
+@@ -90,11 +97,86 @@ impl DocumentCore {
+             if (current - previous).abs() <= rounding {
+                 continue;
+             }
+-            changed |= self.sync_tac_host_row(section_idx, para_idx, control_idx, current);
++            changed |= if self.is_floating_table(section_idx, para_idx, control_idx) {
++                self.shrink_floating_table(section_idx, para_idx, control_idx, previous, stored)
++            } else {
++                self.sync_tac_host_row(section_idx, para_idx, control_idx, current)
++            };
+         }
+         changed
+     }
+ 
++    fn is_floating_table(&self, section_idx: usize, para_idx: usize, control_idx: usize) -> bool {
++        self.document
++            .sections
++            .get(section_idx)
++            .and_then(|section| section.paragraphs.get(para_idx))
++            .and_then(|para| para.controls.get(control_idx))
++            .is_some_and(
++                |control| matches!(control, Control::Table(table) if !table.common.treat_as_char),
++            )
++    }
++
++    /// 칸 글이 줄어 낮아진 떠 있는 표의 선언 높이를 같은 차이만큼 낮춘다. 선언이 옛 높이로 남으면
++    /// 그리기와 다시 열기가 그 높이까지 행을 늘려, 줄인 자리가 빈 공간으로 되살아난다. 커진 표의
++    /// 선언은 저장할 때 적는다(`grown_table_heights`). 크기 편집은 선언을 스스로 정하므로, 직전
++    /// 측정 뒤 선언이 바뀐 표는 그대로 둔다.
++    fn shrink_floating_table(
++        &mut self,
++        section_idx: usize,
++        para_idx: usize,
++        control_idx: usize,
++        previous: f64,
++        stored: u32,
++    ) -> bool {
++        let Some(measured) = self
++            .measured_sections
++            .get_mut(section_idx)
++            .and_then(|section| {
++                section
++                    .tables
++                    .iter_mut()
++                    .find(|m| m.para_index == para_idx && m.control_index == control_idx)
++            })
++        else {
++            return false;
++        };
++        // 같은 문단의 다른 표를 고쳐 함께 다시 잰 표는 측정이 조금 달라도 그대로 둔다.
++        if !measured.session_rows.reflowed.contains(&true) {
++            return false;
++        }
++        let rows = measured.cumulative_heights.last().copied().unwrap_or(0.0);
++        let rows = i64::from(px_to_hwpunit(rows, self.dpi));
++        let down = i64::from(px_to_hwpunit(previous - measured.total_height, self.dpi));
++        let Some(Control::Table(table)) = self
++            .document
++            .sections
++            .get_mut(section_idx)
++            .and_then(|section| section.paragraphs.get_mut(para_idx))
++            .and_then(|para| para.controls.get_mut(control_idx))
++        else {
++            return false;
++        };
++        let declared = table.common.height;
++        if table.common.size_protect || declared != stored || down <= ROUNDING_HU {
++            return false;
++        }
++        let height = (i64::from(declared) - down).max(rows);
++        if height <= 0 || i64::from(declared) - height <= ROUNDING_HU {
++            return false;
++        }
++        let Ok(height) = u32::try_from(height) else {
++            return false;
++        };
++        table.sync_ctrl_height(height);
++        // 다음 재측정이 이 변경을 사용자의 크기 편집으로 보지 않게 한다.
++        measured.session_rows.stored_height = height;
++        self.document.sections[section_idx].raw_stream = None;
++        self.mark_paragraph_dirty(section_idx, para_idx);
++        self.mark_section_dirty(section_idx);
++        true
++    }
++
+     /// 표 줄을 맞추며 옮긴 문단이 지금 쪽 나누기에서 한 단짜리 쪽 맨 앞에 놓였는데 저장 줄은
+     /// 앞 쪽에 이어 있는 자리: (구역, 문단).
+     pub(crate) fn shifted_page_starts(&self) -> Vec<(usize, usize)> {
+@@ -103,7 +185,14 @@ impl DocumentCore {
+             let Some(section) = self.document.sections.get(section_idx) else {
+                 continue;
+             };
+-            for para_idx in result.pages.iter().skip(1).filter_map(page_start_paragraph) {
++            for pages in result.pages.windows(2) {
++                let Some(para_idx) = page_start_paragraph(&pages[1]) else {
++                    continue;
++                };
++                // 앞 쪽에서 시작한 문단의 떠 있는 표가 이 쪽에 먼저 놓인 것은 쪽 시작이 아니다.
++                if page_has_paragraph(&pages[0], para_idx) {
++                    continue;
++                }
+                 if section
+                     .paragraphs
+                     .get(para_idx)
+@@ -140,10 +229,14 @@ impl DocumentCore {
+                 .map_or(0, |style| {
+                     px_to_hwpunit(style.spacing_before, self.dpi).max(0)
+                 });
++            let source_end = paragraphs
++                .get(para_idx.wrapping_sub(1))
++                .and_then(source_flow_end);
+             shift_following(
+                 paragraphs,
+                 para_idx,
+                 Some(previous_end),
++                source_end,
+                 spacing_before.saturating_sub(first),
+             );
+         }
+@@ -279,6 +372,9 @@ pub(crate) fn move_host_row(
+     };
+     let new_band = old_band.saturating_add(delta);
+     let old_end = paragraph_flow_end(para);
++    let old_source_end = source_flow_end(para);
++    // 문단 안에서 쪽이 바뀐 줄부터는 새 쪽 좌표라 표 높이를 따라 옮기지 않는다.
++    let rewind = first_rewind(para, row);
+ 
+     let para = &mut paragraphs[para_idx];
+     if let Some(Control::Table(table)) = para.controls.get_mut(control_idx) {
+@@ -294,20 +390,61 @@ pub(crate) fn move_host_row(
+             seg.baseline_distance = ((i64::from(seg.baseline_distance) * i64::from(new_band)
+                 + i64::from(old_band) / 2)
+                 / i64::from(old_band)) as i32;
+-        } else if index > row {
++        } else if index > row && index < rewind {
+             seg.vertical_pos = seg.vertical_pos.saturating_add(delta);
+         }
+     }
+-    shift_source_positions(para, row + 1, delta);
+-    Some(shift_following(paragraphs, para_idx + 1, old_end, delta))
++    let whole = rewind >= para.line_segs.len();
++    shift_source_positions(para, row + 1..rewind, delta);
++    if !whole {
++        return Some(Vec::new());
++    }
++    Some(shift_following(
++        paragraphs,
++        para_idx + 1,
++        old_end,
++        old_source_end,
++        delta,
++    ))
++}
++
++/// 저장 파일에 있던 줄 vpos. HWPX는 이어 붙인 vpos와 따로 원본 값을 지닌다.
++fn source_position(para: &Paragraph, line: usize) -> Option<i32> {
++    para.source_line_seg_vertical_pos
++        .as_ref()?
++        .get(line)
++        .copied()
++}
++
++/// 원본 vpos로 본 문단의 끝. 원본 값이 없으면 None.
++fn source_flow_end(para: &Paragraph) -> Option<i32> {
++    let last = para.line_segs.len().checked_sub(1)?;
++    let source = source_position(para, last)?;
++    let advance = paragraph_flow_end(para)?.saturating_sub(para.line_segs[last].vertical_pos);
++    Some(source.saturating_add(advance))
++}
++
++/// `from` 줄 뒤에서 저장 vpos가 앞 줄보다 작아지는(쪽·단이 바뀌는) 첫 줄. 없으면 줄 수.
++fn first_rewind(para: &Paragraph, from: usize) -> usize {
++    (from + 1..para.line_segs.len())
++        .find(|&line| {
++            let sourced = match (source_position(para, line - 1), source_position(para, line)) {
++                (Some(before), Some(now)) => now < before,
++                _ => false,
++            };
++            sourced || para.line_segs[line].vertical_pos < para.line_segs[line - 1].vertical_pos
++        })
++        .unwrap_or(para.line_segs.len())
+ }
+ 
+ /// `from` 문단부터 같은 저장 흐름의 문단 vpos를 `delta`만큼 옮기고 옮긴 문단을 돌려준다.
+-/// 쪽·단 시작으로 vpos가 앞 문단 끝보다 작아지는 문단부터는 저장 좌표를 그대로 둔다.
++/// 쪽·단 시작으로 vpos(HWPX는 원본 vpos도)가 앞 문단 끝보다 작아지는 문단, 문단 안에서
++/// 되감기는 줄부터는 저장 좌표를 그대로 둔다.
+ fn shift_following(
+     paragraphs: &mut [Paragraph],
+     from: usize,
+     mut previous_end: Option<i32>,
++    mut previous_source_end: Option<i32>,
+     delta: i32,
+ ) -> Vec<usize> {
+     let mut shifted = Vec::new();
+@@ -318,17 +455,36 @@ fn shift_following(
+         if previous_end.is_some_and(|end| first.vertical_pos < end) {
+             break;
+         }
++        let rewound = match (source_position(next, 0), previous_source_end) {
++            (Some(source), Some(end)) => source < end,
++            _ => false,
++        };
++        if rewound {
++            break;
++        }
+         previous_end = paragraph_flow_end(next);
++        previous_source_end = source_flow_end(next);
++        let rewind = first_rewind(next, 0);
+         next.stored_flow_shifted = true;
+-        for seg in &mut next.line_segs {
++        for seg in &mut next.line_segs[..rewind] {
+             seg.vertical_pos = seg.vertical_pos.saturating_add(delta);
+         }
+-        shift_source_positions(next, 0, delta);
++        shift_source_positions(next, 0..rewind, delta);
+         shifted.push(index);
++        if rewind < next.line_segs.len() {
++            break;
++        }
+     }
+     shifted
+ }
+ 
++fn page_has_paragraph(page: &PageContent, para_idx: usize) -> bool {
++    page.column_contents
++        .iter()
++        .flat_map(|column| &column.items)
++        .any(|item| item.para_index() == para_idx)
++}
++
+ /// 한 단짜리 쪽의 첫 항목이 문단 첫 줄에서 시작하면 그 문단.
+ fn page_start_paragraph(page: &PageContent) -> Option<usize> {
+     let [column] = page.column_contents.as_slice() else {
+@@ -356,9 +512,9 @@ fn continues_previous(paragraphs: &[Paragraph], para_idx: usize) -> Option<(i32,
+ }
+ 
+ /// HWPX 저장이 되돌려 쓰는 원본 vpos도 같은 줄만큼 옮긴다.
+-fn shift_source_positions(para: &mut Paragraph, from: usize, delta: i32) {
++fn shift_source_positions(para: &mut Paragraph, lines: std::ops::Range<usize>, delta: i32) {
+     if let Some(positions) = para.source_line_seg_vertical_pos.as_mut() {
+-        for position in positions.iter_mut().skip(from) {
++        for position in positions.iter_mut().take(lines.end).skip(lines.start) {
+             *position = position.saturating_add(delta);
+         }
+     }
+@@ -407,7 +563,11 @@ mod tests {
+             + i64::from(table.outer_margin_top)
+             + i64::from(table.outer_margin_bottom);
+         let row = crate::renderer::layout::control_line_seg_index(para, control).expect("row");
+-        assert_eq!(i64::from(para.line_segs[row].text_height), band, "host row height");
++        assert_eq!(
++            i64::from(para.line_segs[row].text_height),
++            band,
++            "host row height"
++        );
+     }
+ 
+     fn verified_pages(doc: &DocumentCore) -> (u32, u32) {
+@@ -444,7 +604,11 @@ mod tests {
+             i64::from(following) + grown,
+             "the next paragraph moves down by the row"
+         );
+-        assert_eq!(verified_pages(&doc), (2, 2), "edited and reopened pages agree");
++        assert_eq!(
++            verified_pages(&doc),
++            (2, 2),
++            "edited and reopened pages agree"
++        );
+ 
+         doc.delete_table_row_native(0, 0, control, 1)
+             .expect("delete the row");
+@@ -468,7 +632,10 @@ mod tests {
+         let after = &doc.document().sections[0].paragraphs[0].line_segs;
+         assert_eq!(after.len(), rows.len());
+         for (a, b) in after.iter().zip(rows.iter()) {
+-            assert_eq!(a.text_height, b.text_height, "a column leaves the row height");
++            assert_eq!(
++                a.text_height, b.text_height,
++                "a column leaves the row height"
++            );
+             assert_eq!(a.vertical_pos, b.vertical_pos);
+         }
+         assert_eq!(verified_pages(&doc), (1, 1));
+diff --git a/src/renderer/height_measurer.rs b/src/renderer/height_measurer.rs
+index 33e6a1458..846b40b43 100644
+--- a/src/renderer/height_measurer.rs
++++ b/src/renderer/height_measurer.rs
+@@ -858,6 +858,80 @@ fn declared_row_heights_px_with_storage<S: crate::storage::Storage>(
+     Ok(rows)
+ }
+ 
++/// [편집 세션] 행 하한이 어디까지 따라 내려갈지 정하는 값. 비편집 측정의 값이 기준이 되고
++/// 편집 재측정이 물려받는다.
++#[derive(Debug, Clone, Default)]
++pub struct SessionRows {
++    /// 떠 있는(글자처럼 취급이 아닌) 표. 아니면 표 선언 높이를 보지 않는다.
++    pub floating: bool,
++    /// 잰 순간의 표 선언 높이(HWPUNIT).
++    pub stored_height: u32,
++    /// 표 선언 높이에 맞춰 늘리거나 줄이기 전의 행 높이(px): 칸 선언과 내용 중 큰 값.
++    pub own_rows: Vec<f64>,
++    /// 표 선언 높이에 맞춰 행을 늘렸다.
++    pub stretched: bool,
++    /// 이 엔진이 줄을 다시 짠 칸 글이 있는 행.
++    pub reflowed: Vec<bool>,
++    /// 기준 측정의 `own_rows`.
++    pub baseline_own_rows: Option<Vec<f64>>,
++    /// 편집이 표 선언 높이를 바꾼 뒤의 그 높이(px). 바꾼 적이 없으면 None.
++    pub frame: Option<f64>,
++}
++crate::storage::clone_fields!(SessionRows, {floating, stored_height, own_rows, stretched, reflowed, baseline_own_rows, frame});
++
++/// 이 엔진이 이번에 줄을 다시 짠 문단인가. 저장 줄을 그대로 가진 문단은 아니다.
++pub(crate) fn paragraph_lines_reflowed(paragraph: &crate::model::paragraph::Paragraph) -> bool {
++    paragraph
++        .layout_space_metrics
++        .iter()
++        .zip(&paragraph.line_segs)
++        .any(|((start, _), line)| *start == line.text_start)
++}
++
++/// 떠 있는 표의 선언 높이가 행이 필요한 높이보다 이 배수를 넘게 크면 낡은 값이다.
++///
++/// 한컴 한글 2024는 떠 있는 표의 선언 높이로 행을 늘리지 않는다: 한컴이 저장한 표의 선언만
++/// 5046 → 9000, 80168 문단 354 표의 선언을 15884 → 22000·5000 으로 바꿔도 행이 같다. 선언까지
++/// 늘리는 것은 한컴이 저장한 높이(행의 합)로 이 엔진의 측정 차이를 메우는 보정이라, 그 차이의
++/// 범위(견본의 최대 1.09배)를 넘는 선언에는 쓰지 않는다. 칸에 개체가 있는 표는 행이 개체를
++/// 다 세지 못해 선언이 그 높이를 대신하는 일이 있으므로(30396 문단 328) 글만 든 표로 한정한다.
++pub(crate) const STALE_TABLE_HEIGHT_RATIO: f64 = 1.1;
++
++pub(crate) fn stored_table_height_is_stale(
++    table: &crate::model::table::Table,
++    stored: f64,
++    needed: f64,
++) -> bool {
++    needed > 0.0
++        && stored > needed * STALE_TABLE_HEIGHT_RATIO
++        && table
++            .cells
++            .iter()
++            .flat_map(|cell| &cell.paragraphs)
++            .all(|paragraph| paragraph.controls.is_empty())
++}
++
++/// 다시 짠 칸 글이 있는 행. 행을 병합한 칸은 걸친 행 모두에 든다.
++fn reflowed_rows_with_storage<S: crate::storage::Storage>(
++    table: &crate::model::table::Table,
++    row_count: usize,
++    storage: &S,
++) -> Result<Vec<bool>, S::Error> {
++    let mut rows = storage.filled(row_count, false)?;
++    for cell in &table.cells {
++        let first = cell.row as usize;
++        let last = first
++            .saturating_add(cell.row_span.max(1) as usize)
++            .min(row_count);
++        if first < last && cell.paragraphs.iter().any(paragraph_lines_reflowed) {
++            for row in &mut rows[first..last] {
++                *row = true;
++            }
++        }
++    }
++    Ok(rows)
++}
++
+ /// 표의 측정된 높이 정보
+ #[derive(Debug, Clone)]
+ pub struct MeasuredTable {
+@@ -881,6 +955,8 @@ pub struct MeasuredTable {
+     /// 셀의 최댓값). 측정은 지금 선언으로 채우고, 편집 재측정은 직전 측정의 값을 물려받는다.
+     /// 사용자가 셀 높이를 줄이면 그 차이만큼 하한을 내린다. 빈 vec 이면 비교하지 않는다.
+     pub baseline_declared_rows: Vec<f64>,
++    /// [편집 세션] 글이나 표 크기를 줄인 편집을 행 하한에 반영하는 값.
++    pub session_rows: SessionRows,
+     /// 조각이 실제 수용한 물리 행 상자의 소유 범위. 원본 전체 측정은 비어 있다.
+     pub fragment_block_frames: Vec<(usize, usize)>,
+     /// 캡션 높이 (px)
+@@ -907,7 +983,7 @@ pub struct MeasuredTable {
+     /// 단일 행 블록이면 row_block_end[r] == r + 1.
+     pub row_block_end: Vec<usize>,
+ }
+-crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_rows, fragment_block_frames, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
++crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_rows, session_rows, fragment_block_frames, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
+ 
+ /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
+ ///
+@@ -4104,6 +4180,7 @@ let body_height=match nested_body_heights
+                 row_heights: storage.filled(rc, 0.0)?,
+                 baseline_row_heights: None,
+                 baseline_declared_rows: Vec::new(),
++                session_rows: Default::default(),
+                 row_frame_heights: None,
+                 fragment_block_frames: Vec::new(),
+                 unwrapped_table_depth: 0,
+@@ -5909,6 +5986,8 @@ let body_height=match nested_body_heights
+         let cell_spacing = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
+         let raw_table_height: f64 =
+             row_heights.iter().sum::<f64>() + cell_spacing * (row_count.saturating_sub(1) as f64);
++        let own_rows = crate::storage::try_clone(&row_heights, storage)?;
++        let mut stretched = false;
+         // TAC 표: common.height(표 속성 높이)를 상한으로 사용
+         // 한컴은 TAC 표의 높이를 속성값으로 유지 (셀 콘텐츠 넘침은 클리핑)
+         // 비-TAC 표: 셀 콘텐츠 기반 확장 유지 (행 분할 필요)
+@@ -6161,6 +6240,7 @@ let body_height=match nested_body_heights
+             && common_h > 0.0
+             && raw_table_height > 0.0
+             && common_h > raw_table_height + 0.5
++            && !stored_table_height_is_stale(table, common_h, raw_table_height)
+             && {
+                 // stale-min 셀 판별: 셀 선언높이(cellSz) 합이 표 선언높이의 절반
+                 // 미만인 생성계 문서에서만 발동 (정상 저장 문서는 Σ셀선언 ≈ 표선언
+@@ -6199,6 +6279,7 @@ let body_height=match nested_body_heights
+             // 콘텐츠 154.2px 인 세 표를 각각 선언 211.8/192.6, 콘텐츠 212.4 로 렌더).
+             // 셀 선언높이(cellSz=284HU)가 stale-min 인 생성계 문서에서 표 선언높이가
+             // 권위. 부족분은 행 높이에 비례 배분한다 (1행 표는 정확).
++            stretched = true;
+             let scale = common_h / raw_table_height;
+             for h in &mut row_heights {
+                 *h *= scale;
+@@ -6647,6 +6728,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
+             compute_row_blocks_with_storage(table, row_heights.len(), storage)?;
+         let baseline_declared_rows =
+             declared_row_heights_px_with_storage(table, row_heights.len(), self.dpi, storage)?;
++        let reflowed = reflowed_rows_with_storage(table, row_heights.len(), storage)?;
+         Ok(MeasuredTable {
+             para_index,
+             control_index,
+@@ -6654,6 +6736,15 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
+             row_heights,
+             baseline_row_heights: None,
+             baseline_declared_rows,
++            session_rows: SessionRows {
++                floating: !table.common.treat_as_char,
++                stored_height: table.common.height,
++                own_rows,
++                stretched,
++                reflowed,
++                baseline_own_rows: None,
++                frame: None,
++            },
+             row_frame_heights,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -6728,10 +6819,10 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
+                 crate::storage::try_clone(&prev.baseline_declared_rows, storage)?;
+         }
+         mt.baseline_row_heights = Some(crate::storage::try_clone(baseline, storage)?);
++        let floor = Self::session_row_floor_with_storage(mt, prev, baseline, &lowered, storage)?;
+         let mut changed = false;
+-        for ((h, b), down) in mt.row_heights.iter_mut().zip(baseline.iter()).zip(lowered) {
+-            let floor = b - down;
+-            if *h + 0.05 < floor {
++        for (h, floor) in mt.row_heights.iter_mut().zip(floor) {
++            if *h + 0.05 < floor || (mt.session_rows.stretched && (*h - floor).abs() > 0.05) {
+                 *h = floor;
+                 changed = true;
+             }
+@@ -6757,6 +6848,92 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
+         Ok(())
+     }
+ 
++    /// [편집 세션] 편집 재측정이 지킬 행 높이. 로드 배분(`baseline`)에서 시작해
++    ///
++    /// - 사용자가 셀 높이를 줄인 행은 줄인 만큼(`lowered`),
++    /// - 칸 글을 다시 짜 내용이 줄어든 행은 줄어든 만큼 내린다.
++    ///
++    /// 로드 배분에는 표 선언 높이에 맞춰 늘린 몫이 들어 있을 수 있다. 떠 있는 표의 선언 높이를
++    /// 편집이 바꿨으면 그 몫도 새 선언 높이까지만 남긴다 — 저장해 다시 열면 그 높이로 놓인다.
++    /// 편집 뒤에는 선언 높이에 다시 비례로 늘리지 않는다. 줄인 행이 도로 커지기 때문이다.
++    fn session_row_floor_with_storage<S: crate::storage::Storage>(
++        mt: &mut MeasuredTable,
++        prev: &MeasuredTable,
++        baseline: &[f64],
++        lowered: &[f64],
++        storage: &S,
++    ) -> Result<Vec<f64>, S::Error> {
++        let rows = baseline.len();
++        let base_own = prev
++            .session_rows
++            .baseline_own_rows
++            .as_ref()
++            .unwrap_or(&prev.session_rows.own_rows);
++        if base_own.len() != rows || mt.session_rows.own_rows.len() != rows {
++            mt.session_rows.stretched = false;
++            return storage.collect(baseline.iter().zip(lowered).map(|(b, down)| b - down));
++        }
++        let now = &mt.session_rows;
++        let text_down = |row: usize| {
++            if now.reflowed.get(row).copied().unwrap_or(false) {
++                (base_own[row] - now.own_rows[row] - lowered[row]).max(0.0)
++            } else {
++                0.0
++            }
++        };
++        let mut floor = storage
++            .collect((0..rows).map(|row| baseline[row] - lowered[row].max(text_down(row))))?;
++        let frame = if !now.floating {
++            None
++        } else if now.stored_height != prev.session_rows.stored_height {
++            Some(hwpunit_to_px(
++                now.stored_height as i32,
++                crate::renderer::DEFAULT_DPI,
++            ))
++        } else {
++            prev.session_rows.frame
++        };
++        if now.floating {
++            // 늘린 행만 내용 높이에서 다시 정한다. 선언에 맞춰 줄인 행은 줄인 높이가 하한이다.
++            if now.stretched {
++                for (height, own) in floor.iter_mut().zip(&now.own_rows) {
++                    *height = height.max(*own);
++                }
++            }
++            if let Some(frame) = frame {
++                let gaps = mt.cell_spacing * rows.saturating_sub(1) as f64;
++                let own_total: f64 = now.own_rows.iter().sum();
++                // 하한이 제 내용보다 낮아진 행은 내용 높이로 놓인다.
++                let total: f64 = floor
++                    .iter()
++                    .zip(&now.own_rows)
++                    .map(|(height, own)| height.max(*own))
++                    .sum();
++                let text_total: f64 = (0..rows).map(text_down).sum();
++                let target = (frame - gaps - text_total).max(own_total);
++                let spare: f64 = floor
++                    .iter()
++                    .zip(&now.own_rows)
++                    .map(|(height, own)| (height - own).max(0.0))
++                    .sum();
++                if total > target + 0.05 && spare > 0.0 {
++                    let give = ((total - target) / spare).min(1.0);
++                    for (height, own) in floor.iter_mut().zip(&now.own_rows) {
++                        *height -= (*height - own).max(0.0) * give;
++                    }
++                } else if now.stretched && target > total + 0.05 && total > 0.0 {
++                    let scale = target / total;
++                    for height in &mut floor {
++                        *height *= scale;
++                    }
++                }
++            }
++        }
++        mt.session_rows.baseline_own_rows = Some(crate::storage::try_clone(base_own, storage)?);
++        mt.session_rows.frame = frame;
++        Ok(floor)
++    }
++
+     /// Re-measure a section whose paragraph invalidation scope is unavailable.
+     ///
+     /// Table validity belongs to the section/paragraph measurement owner, not
+@@ -7760,6 +7937,7 @@ mod tests {
+             row_heights: vec![20.0, 30.0, 25.0],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -7787,6 +7965,7 @@ mod tests {
+             row_heights: vec![20.0, 30.0, 25.0, 40.0],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -7821,6 +8000,7 @@ mod tests {
+             row_heights: vec![50.0, 30.0],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -7847,6 +8027,7 @@ mod tests {
+             row_heights: vec![20.0, 30.0, 25.0],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -7884,6 +8065,7 @@ mod tests {
+             row_heights: vec![50.0, 30.0, 25.0],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -7916,6 +8098,7 @@ mod tests {
+             row_heights: vec![],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -7942,6 +8125,7 @@ mod tests {
+             row_heights: vec![50.0],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -8070,6 +8254,7 @@ mod tests {
+             row_heights: vec![20.0, 30.0, 25.0],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -8107,6 +8292,7 @@ mod tests {
+             row_heights: vec![20.0, 30.0],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -8138,6 +8324,7 @@ mod tests {
+             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -8175,6 +8362,7 @@ mod tests {
+             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+@@ -8204,6 +8392,7 @@ mod tests {
+             row_heights: vec![],
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+diff --git a/src/renderer/layout/table_layout.rs b/src/renderer/layout/table_layout.rs
+index 69e3a3d4c..daaf52942 100644
+--- a/src/renderer/layout/table_layout.rs
++++ b/src/renderer/layout/table_layout.rs
+@@ -6386,6 +6386,16 @@ impl LayoutEngine {
+             let current: f64 = row_heights.iter().sum();
+             let residual = target_row_sum - current;
+             if residual > 0.5 {
++                // 측정이 낡은 선언으로 늘리지 않은 떠 있는 표를 그리기가 다시 늘리지 않는다.
++                if !table.common.treat_as_char
++                    && crate::renderer::height_measurer::stored_table_height_is_stale(
++                        table,
++                        target_row_sum,
++                        current,
++                    )
++                {
++                    return;
++                }
+                 // [#7418] 측정 경로(`Some(mt)` 가지)는 글자처럼 취급(TAC) 표에 이 보정을 하지 않는다 —
+                 // 측정된 TAC 행이 셀 내용과 저장 프레임을 이미 반영하기 때문이다. 미측정 경로(머리글/
+                 // 꼬리글)의 TAC 표도 칸 선언(cellSz)이 모든 행을 이미 담고(내용이 어느 행도 키우지 않고)
+diff --git a/tests/cases/inline_table_shrink_keeps_page_rewinds.rs b/tests/cases/inline_table_shrink_keeps_page_rewinds.rs
+new file mode 100644
+index 000000000..2ca094e9c
+--- /dev/null
++++ b/tests/cases/inline_table_shrink_keeps_page_rewinds.rs
+@@ -0,0 +1,89 @@
++//! 글자처럼 취급 표가 낮아져 뒤 문단의 저장 좌표를 옮길 때, 새 쪽에서 되감긴 좌표는 옮기지 않는다.
++//!
++//! 되감긴 줄까지 옮기면 음수 vpos 가 저장되고, 다시 열면 다음 쪽 문단이 표가 있는 쪽으로 올라오거나
++//! 쪽 끝 문단이 다음 쪽으로 밀려 쪽 수가 갈렸다.
++
++use rhwp::document_core::DocumentCore;
++use rhwp::model::control::Control;
++
++/// `para` 의 표 안 모든 문단을 줄 간격 100%, 문단 간격 0 으로 줄인다.
++fn tighten(doc: &mut DocumentCore, para: usize) {
++    let (control, cells) = doc.document().sections[0].paragraphs[para]
++        .controls
++        .iter()
++        .enumerate()
++        .find_map(|(index, control)| match control {
++            Control::Table(table) if table.common.treat_as_char => Some((
++                index,
++                table
++                    .cells
++                    .iter()
++                    .map(|cell| cell.paragraphs.len())
++                    .collect::<Vec<_>>(),
++            )),
++            _ => None,
++        })
++        .expect("inline table");
++    let props =
++        r#"{"lineSpacing":100,"lineSpacingType":"Percent","spacingAfter":0,"spacingBefore":0}"#;
++    for (cell, paragraphs) in cells.into_iter().enumerate() {
++        for paragraph in 0..paragraphs {
++            doc.apply_para_format_in_cell_native(0, para, control, cell, paragraph, props)
++                .expect("format");
++        }
++    }
++}
++
++fn check(sample: &str, para: usize) {
++    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(sample);
++    let bytes = std::fs::read(&path).expect("sample");
++    let mut doc = DocumentCore::from_bytes(&bytes).expect("open");
++    let before = table_height(&doc, para);
++    tighten(&mut doc, para);
++    assert!(
++        table_height(&doc, para) < before,
++        "{sample}: the table got shorter"
++    );
++    let verify = doc.serialize_hwp_with_verify().expect("verify");
++    assert_eq!(
++        verify.page_count_before, verify.page_count_after,
++        "{sample}: edited and reopened pages agree"
++    );
++    let saved = DocumentCore::from_bytes(&doc.export_hwp_native().expect("save")).expect("reopen");
++    assert!(
++        positions(&saved).iter().all(|&position| position >= 0),
++        "{sample}: no negative line position is stored"
++    );
++}
++
++fn table_height(doc: &DocumentCore, para: usize) -> u32 {
++    doc.document().sections[0].paragraphs[para]
++        .controls
++        .iter()
++        .find_map(|control| match control {
++            Control::Table(table) if table.common.treat_as_char => Some(table.common.height),
++            _ => None,
++        })
++        .expect("inline table")
++}
++
++fn positions(doc: &DocumentCore) -> Vec<i32> {
++    doc.document().sections[0]
++        .paragraphs
++        .iter()
++        .flat_map(|para| para.line_segs.iter().map(|seg| seg.vertical_pos))
++        .collect()
++}
++
++#[test]
++fn next_page_paragraph_keeps_its_page_position() {
++    check(
++        "samples/issue8882/36404364-reflowed-cell-tac-row-floor.hwpx",
++        0,
++    );
++}
++
++#[test]
++fn lines_after_a_reset_inside_a_paragraph_keep_theirs() {
++    check("samples/issue8446/156667426-reset-line-logo.hwp", 1);
++}
+diff --git a/tests/cases/issue_6714_signed_table_offset.rs b/tests/cases/issue_6714_signed_table_offset.rs
+index 8595af913..50e001731 100644
+--- a/tests/cases/issue_6714_signed_table_offset.rs
++++ b/tests/cases/issue_6714_signed_table_offset.rs
+@@ -68,6 +68,7 @@ fn paginate(offset: i32, prefix: f64, text: &str, row_heights: Vec<f64>) -> Pagi
+             row_heights,
+             baseline_row_heights: None,
+             baseline_declared_rows: Vec::new(),
++            session_rows: Default::default(),
+             row_frame_heights: None,
+             fragment_block_frames: Vec::new(),
+             unwrapped_table_depth: 0,
+-- 
+2.52.0.windows.1
+

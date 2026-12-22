@@ -1,0 +1,50 @@
+diff --git a/src/wasm_api.rs b/src/wasm_api.rs
+--- a/src/wasm_api.rs
++++ b/src/wasm_api.rs
+@@ -3545,6 +3545,46 @@
+         .map_err(|e| e.into())
+     }
+ 
++    /// 표의 행·분할 정보를 이용해 셀이 놓일 수 있는 쪽을 0부터 센 번호로 반환한다.
++    /// 중첩 셀은 바깥 칸의 행으로만 좁힌다. 분할 경계에서는 여러 쪽이 남을 수 있다.
++    #[wasm_bindgen(js_name = getCellPageCandidates)]
++    pub fn get_cell_page_candidates(
++        &self,
++        section_idx: u32,
++        parent_para_idx: u32,
++        control_idx: u32,
++        cell_idx: u32,
++        cell_para_idx: Option<u32>,
++        char_offset: Option<u32>,
++    ) -> Result<Vec<u32>, JsValue> {
++        let target = cell_para_idx
++            .zip(char_offset)
++            .map(|(para, offset)| (para as usize, offset as usize));
++        self.find_pages_for_cell_position(
++            section_idx as usize,
++            parent_para_idx as usize,
++            control_idx as usize,
++            cell_idx as usize,
++            target,
++        )
++        .map_err(Into::into)
++    }
++
++    /// 셀 경로를 이미 아는 호출자는 문서 전체의 목록을 다시 만들지 않는다.
++    #[wasm_bindgen(js_name = getCellCaretStopsByPath)]
++    pub fn get_cell_caret_stops_by_path(
++        &self,
++        section_idx: u32,
++        parent_para_idx: u32,
++        path_json: &str,
++    ) -> Result<Vec<u32>, JsValue> {
++        use crate::document_core::queries::field_query::caret_stops;
++        let path = DocumentCore::parse_cell_path(path_json)?;
++        let para =
++            self.resolve_paragraph_by_path(section_idx as usize, parent_para_idx as usize, &path)?;
++        Ok(caret_stops(para).into_iter().map(|p| p as u32).collect())
++    }
++
+     /// 경로 기반: 셀/글상자 내 문단 수를 반환한다 (중첩 표/글상자 지원).
+     ///
+     /// `path_json`: `[{"controlIndex":N,"cellIndex":N,"cellParaIndex":N}, ...]`. 마지막 단계의

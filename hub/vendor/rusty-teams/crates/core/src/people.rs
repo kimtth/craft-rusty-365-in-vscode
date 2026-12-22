@@ -1,0 +1,698 @@
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use chatsvc::{ChatApp, bot_guid};
+use graph::{MentionTarget, Tag, User};
+use store::is_bot_id;
+
+use crate::engine::{Conversation, META_USER_ID, SyncEngine};
+use crate::error::Result;
+use crate::mentions::MentionInput;
+use crate::receipts::locked;
+use crate::remote::Remote;
+use crate::scheduled::NOTES_CHAT_ID;
+
+const DIRECTORY_CACHE_TTL: Duration = Duration::from_secs(300);
+const DIRECTORY_CACHE_MAX_QUERIES: usize = 64;
+const DIRECTORY_MIN_QUERY_CHARS: usize = 2;
+const RECENT_SENDERS_SCANNED: usize = 200;
+const TAG_CACHE_TTL: Duration = Duration::from_secs(300);
+/// People must not wait long for the list of apps on a slow connection.
+const CHAT_APPS_TIMEOUT: Duration = Duration::from_secs(3);
+const CHAT_APPS_TTL: Duration = Duration::from_secs(300);
+const CHAT_APPS_RETRY: Duration = Duration::from_secs(30);
+const GROUP_CHAT_KIND: &str = "group";
+pub const EVERYONE_MENTION_TEXT: &str = "Everyone";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersonSource {
+    Member,
+    Directory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonCandidate {
+    pub user_id: String,
+    pub display_name: String,
+    pub mail: Option<String>,
+    pub job_title: Option<String>,
+    pub source: PersonSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MentionCandidate {
+    Person(PersonCandidate),
+    Channel {
+        channel_id: String,
+        name: String,
+    },
+    Team {
+        team_id: String,
+        name: String,
+    },
+    Everyone {
+        chat_id: String,
+    },
+    Tag {
+        tag_id: String,
+        name: String,
+        member_count: Option<u32>,
+    },
+    Bot {
+        bot_id: String,
+        app_id: String,
+        name: String,
+        description: Option<String>,
+        icon_url: Option<String>,
+    },
+}
+
+impl MentionCandidate {
+    /// Whether the name or address holds what was typed after the `@`.
+    pub fn matches(&self, query: &str) -> bool {
+        match_tier(self, &normalized(query)).is_some_and(|tier| tier < DIRECTORY_MATCH_TIER)
+    }
+
+    pub fn display_name(&self) -> &str {
+        match self {
+            MentionCandidate::Person(person) => &person.display_name,
+            MentionCandidate::Channel { name, .. }
+            | MentionCandidate::Team { name, .. }
+            | MentionCandidate::Tag { name, .. }
+            | MentionCandidate::Bot { name, .. } => name,
+            MentionCandidate::Everyone { .. } => EVERYONE_MENTION_TEXT,
+        }
+    }
+
+    /// Ready to pass to the send, reply and edit calls.
+    pub fn to_mention(&self) -> crate::MentionInput {
+        match self {
+            MentionCandidate::Person(person) => {
+                crate::MentionInput::user(&person.user_id, &person.display_name)
+            }
+            MentionCandidate::Channel { channel_id, name } => {
+                crate::MentionInput::channel(channel_id, name)
+            }
+            MentionCandidate::Team { team_id, name } => crate::MentionInput::team(team_id, name),
+            MentionCandidate::Everyone { chat_id } => {
+                crate::MentionInput::everyone(chat_id, EVERYONE_MENTION_TEXT)
+            }
+            MentionCandidate::Tag { tag_id, name, .. } => crate::MentionInput::tag(tag_id, name),
+            MentionCandidate::Bot {
+                bot_id,
+                app_id,
+                name,
+                ..
+            } => crate::MentionInput::bot(
+                bot_id,
+                Some(app_id.as_str()).filter(|app_id| !app_id.is_empty()),
+                name,
+            ),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TagCache {
+    entries: std::collections::HashMap<String, (Instant, Vec<Tag>)>,
+}
+
+impl TagCache {
+    fn get(&self, team_id: &str) -> Option<Vec<Tag>> {
+        let (stored_at, tags) = self.entries.get(team_id)?;
+        (stored_at.elapsed() < TAG_CACHE_TTL).then(|| tags.clone())
+    }
+
+    fn put(&mut self, team_id: &str, tags: Vec<Tag>) {
+        self.entries
+            .insert(team_id.to_owned(), (Instant::now(), tags));
+    }
+}
+
+pub(crate) struct DirectoryCache {
+    entries: std::collections::HashMap<String, (Instant, Vec<User>)>,
+}
+
+impl DirectoryCache {
+    pub(crate) fn new() -> Self {
+        DirectoryCache {
+            entries: std::collections::HashMap::new(),
+        }
+    }
+
+    fn get(&self, query: &str) -> Option<Vec<User>> {
+        let (stored_at, users) = self.entries.get(query)?;
+        (stored_at.elapsed() < DIRECTORY_CACHE_TTL).then(|| users.clone())
+    }
+
+    fn put(&mut self, query: &str, users: Vec<User>) {
+        if self.entries.len() >= DIRECTORY_CACHE_MAX_QUERIES {
+            self.entries
+                .retain(|_, (stored_at, _)| stored_at.elapsed() < DIRECTORY_CACHE_TTL);
+        }
+        if self.entries.len() >= DIRECTORY_CACHE_MAX_QUERIES {
+            self.entries.clear();
+        }
+        self.entries
+            .insert(query.to_owned(), (Instant::now(), users));
+    }
+}
+
+impl<R: Remote> SyncEngine<R> {
+    /// Directory search, answers are cached in memory for five minutes per query.
+    pub async fn search_people(&self, query: &str) -> Result<Vec<User>> {
+        let key = query.trim().to_lowercase();
+        if let Some(cached) = self.directory_lock().get(&key) {
+            return Ok(cached);
+        }
+        let users = self.remote.search_people(query).await?;
+        self.directory_lock().put(&key, users.clone());
+        Ok(users)
+    }
+
+    /// The team's tags, cached in memory for five minutes per team; a failed load is cached as no tags.
+    pub async fn team_tags(&self, team_id: &str) -> Result<Vec<Tag>> {
+        if let Some(cached) = self.tag_lock().get(team_id) {
+            return Ok(cached);
+        }
+        let tags = self.remote.team_tags(team_id).await;
+        self.tag_lock()
+            .put(team_id, tags.as_ref().cloned().unwrap_or_default());
+        tags
+    }
+
+    /// Autocomplete for `@`: the chat's bots and the members by how well they match, Everyone in a group chat,
+    /// then (channels) the channel, its team and the team's tags, then the directory.
+    /// A failing app, tag or directory lookup still returns the local part.
+    pub async fn mention_candidates(
+        &self,
+        conversation_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MentionCandidate>> {
+        let conversation = self.resolve(conversation_id).await?;
+        let query = normalized(query);
+        let my_user_id = self.store.meta(META_USER_ID)?.unwrap_or_default();
+        let mut seen: HashSet<String> = HashSet::from([my_user_id]);
+
+        let apps = match conversation {
+            Conversation::Chat => self.mentionable_apps(conversation_id).await,
+            Conversation::Channel { .. } => Vec::new(),
+        };
+        let everyone = ranked(self.everyone_entry(conversation_id)?.into_iter(), &query);
+        // A bot member, such as the partner of a 1:1 bot chat, is mentioned only as a bot. Its app
+        // lists it when known; otherwise it is offered by its member name and sent without an app id.
+        let people = self
+            .local_people(conversation_id)?
+            .into_iter()
+            .filter(|person| seen.insert(person.user_id.clone()))
+            .filter_map(|person| {
+                if !is_bot_id(&person.user_id) {
+                    return Some(MentionCandidate::Person(person));
+                }
+                (!apps.iter().any(|app| app.has_bot(&person.user_id))).then(|| {
+                    MentionCandidate::Bot {
+                        bot_id: bot_guid(&person.user_id).to_owned(),
+                        app_id: String::new(),
+                        name: person.display_name,
+                        description: None,
+                        icon_url: None,
+                    }
+                })
+            });
+        let mut candidates = ranked(apps.iter().filter_map(bot_candidate).chain(people), &query);
+        // Below the members, like Teams, and never cut off by a long member list.
+        candidates.truncate(limit.saturating_sub(everyone.len()));
+        candidates.extend(everyone);
+        if let Conversation::Channel { team_id } = &conversation {
+            candidates.extend(ranked(
+                self.scope_entries(conversation_id, team_id)?,
+                &query,
+            ));
+            if let Ok(tags) = self.team_tags(team_id).await {
+                candidates.extend(ranked(tags.into_iter().map(tag_candidate), &query));
+            }
+        }
+        let local_people = candidates
+            .iter()
+            .filter(|candidate| matches!(candidate, MentionCandidate::Person(_)))
+            .count();
+        if query.chars().count() >= DIRECTORY_MIN_QUERY_CHARS
+            && local_people < limit
+            && let Ok(users) = self.search_people(&query).await
+        {
+            let directory = users
+                .into_iter()
+                // A typed address names one account; that hit stays whatever it lacks.
+                .filter(|user| query.contains('@') || has_mail_address(user))
+                .filter(|user| seen.insert(user.id.clone()))
+                .map(directory_person)
+                .map(MentionCandidate::Person);
+            candidates.extend(ranked(directory, &query));
+        }
+        candidates.truncate(limit);
+        Ok(candidates)
+    }
+
+    /// The `@` picker shows the known list at once; `refresh_chat_apps` keeps it current.
+    /// Only a chat without a list yet waits for the lookup.
+    async fn mentionable_apps(&self, chat_id: &str) -> Vec<ChatApp> {
+        if chat_id == NOTES_CHAT_ID {
+            return Vec::new();
+        }
+        if let Some(apps) = locked(&self.chat_apps).get(chat_id).cloned() {
+            return apps;
+        }
+        self.read_chat_apps(chat_id).await;
+        locked(&self.chat_apps)
+            .get(chat_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Reads a chat's apps again once they are due, so an app added to the chat shows up.
+    /// The composer starts it in the background when the `@` picker opens. True when the list changed.
+    pub async fn refresh_chat_apps(&self, chat_id: &str) -> bool {
+        chat_id != NOTES_CHAT_ID
+            && matches!(self.resolve_stored(chat_id), Ok(Conversation::Chat))
+            && self.read_chat_apps(chat_id).await
+    }
+
+    /// A failed or slow lookup keeps the last known list and is tried again sooner. True when the list changed.
+    async fn read_chat_apps(&self, chat_id: &str) -> bool {
+        let slot = locked(&self.chat_apps_due)
+            .entry(chat_id.to_owned())
+            .or_default()
+            .clone();
+        // Held during the lookup: a caller that comes meanwhile waits for the same answer instead of asking again.
+        let mut due = slot.lock().await;
+        if due.is_some_and(|due| due > tokio::time::Instant::now()) {
+            return false;
+        }
+        let deadline = tokio::time::Instant::now() + CHAT_APPS_TIMEOUT;
+        let lookup = tokio::time::timeout_at(deadline, self.remote.chat_apps(chat_id));
+        let (wait, changed) = match lookup.await {
+            Ok(Ok(mut apps)) => {
+                let complete = self.add_member_apps(chat_id, &mut apps, deadline).await;
+                let previous = locked(&self.chat_apps).insert(chat_id.to_owned(), apps.clone());
+                let wait = if complete {
+                    CHAT_APPS_TTL
+                } else {
+                    CHAT_APPS_RETRY
+                };
+                (wait, previous.as_ref() != Some(&apps))
+            }
+            _ => (CHAT_APPS_RETRY, false),
+        };
+        *due = Some(tokio::time::Instant::now() + wait);
+        changed
+    }
+
+    /// A bot member can be missing from the chat's app list; the user's own apps may know it.
+    /// False when they could not be read in time, so the chat's list is read again sooner.
+    async fn add_member_apps(
+        &self,
+        chat_id: &str,
+        apps: &mut Vec<ChatApp>,
+        deadline: tokio::time::Instant,
+    ) -> bool {
+        let unmatched: Vec<String> = self
+            .local_people(chat_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|person| person.user_id)
+            .filter(|user_id| is_bot_id(user_id) && !apps.iter().any(|app| app.has_bot(user_id)))
+            .collect();
+        if unmatched.is_empty() {
+            return true;
+        }
+        let Ok(Ok(user_apps)) = tokio::time::timeout_at(deadline, self.user_apps()).await else {
+            return false;
+        };
+        apps.extend(
+            user_apps
+                .iter()
+                .filter(|app| unmatched.iter().any(|bot_id| app.has_bot(bot_id)))
+                .cloned(),
+        );
+        true
+    }
+
+    /// A stored message does not keep the app id of a bot mention, and Teams sends it.
+    pub(crate) async fn with_bot_app_ids(
+        &self,
+        chat_id: &str,
+        mentions: &[MentionInput],
+    ) -> Vec<MentionInput> {
+        let mut mentions = mentions.to_vec();
+        if mentions
+            .iter()
+            .any(|mention| matches!(mention.target, MentionTarget::Bot { app_id: None, .. }))
+        {
+            // An agent added since the list was read is found once it is due again.
+            self.refresh_chat_apps(chat_id).await;
+        }
+        for mention in &mut mentions {
+            if let MentionTarget::Bot { bot_id, app_id } = &mut mention.target
+                && app_id.is_none()
+            {
+                *app_id = self
+                    .mentionable_apps(chat_id)
+                    .await
+                    .into_iter()
+                    .find(|app| app.has_bot(bot_id))
+                    .map(|app| app.app_id);
+            }
+        }
+        mentions
+    }
+
+    fn local_people(&self, conversation_id: &str) -> Result<Vec<PersonCandidate>> {
+        let member = |user_id: &str, display_name: &str| PersonCandidate {
+            user_id: user_id.to_owned(),
+            display_name: display_name.to_owned(),
+            mail: None,
+            job_title: None,
+            source: PersonSource::Member,
+        };
+        if let Some(chat) = self.store.chat(conversation_id)? {
+            let mut people: Vec<PersonCandidate> = chat
+                .members
+                .iter()
+                .filter_map(|record| Some(member(record.user_id.as_deref()?, &record.display_name)))
+                .collect();
+            // The chat list leaves out a member the directory has no profile for, such as a
+            // person of another organization. The roster has them, their messages have the name.
+            let unlisted = unlisted_ids(
+                crate::native::roster_user_ids(conversation_id),
+                &chat.members,
+            );
+            let names = self.store.display_names(&unlisted).unwrap_or_default();
+            people.extend(
+                unlisted
+                    .iter()
+                    .filter_map(|user_id| Some(member(user_id, names.get(user_id)?))),
+            );
+            return Ok(people);
+        }
+        let mut recent = self
+            .store
+            .messages(conversation_id, None, RECENT_SENDERS_SCANNED)?;
+        recent.reverse();
+        Ok(recent
+            .iter()
+            .filter_map(|record| {
+                Some(member(
+                    record.sender_id.as_deref()?,
+                    record.sender_name.as_deref()?,
+                ))
+            })
+            .collect())
+    }
+
+    fn everyone_entry(&self, conversation_id: &str) -> Result<Option<MentionCandidate>> {
+        Ok(self
+            .store
+            .chat(conversation_id)?
+            .filter(|chat| chat.kind.eq_ignore_ascii_case(GROUP_CHAT_KIND))
+            .map(|chat| MentionCandidate::Everyone { chat_id: chat.id }))
+    }
+
+    fn scope_entries(
+        &self,
+        channel_id: &str,
+        team_id: &str,
+    ) -> Result<impl Iterator<Item = MentionCandidate> + use<R>> {
+        let channel = self
+            .store
+            .channel(channel_id)?
+            .map(|channel| MentionCandidate::Channel {
+                channel_id: channel.id,
+                name: channel.name,
+            });
+        let team = self
+            .store
+            .team(team_id)?
+            .map(|team| MentionCandidate::Team {
+                team_id: team.id,
+                name: team.name,
+            });
+        Ok(channel.into_iter().chain(team))
+    }
+
+    fn tag_lock(&self) -> std::sync::MutexGuard<'_, TagCache> {
+        self.tag_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn directory_lock(&self) -> std::sync::MutexGuard<'_, DirectoryCache> {
+        self.directory_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The roster ids that are not among the stored members.
+fn unlisted_ids(roster_user_ids: Vec<String>, members: &[store::MemberRecord]) -> Vec<String> {
+    roster_user_ids
+        .into_iter()
+        .filter(|user_id| {
+            !members
+                .iter()
+                .any(|record| record.user_id.as_deref() == Some(user_id))
+        })
+        .collect()
+}
+
+/// `None` for an app without a bot, such as one that only adds a tab.
+fn bot_candidate(app: &ChatApp) -> Option<MentionCandidate> {
+    Some(MentionCandidate::Bot {
+        bot_id: bot_guid(app.bot_ids.first()?).to_owned(),
+        app_id: app.app_id.clone(),
+        name: app.name.clone(),
+        description: app.short_description.clone(),
+        icon_url: app.small_image_url.clone(),
+    })
+}
+
+fn tag_candidate(tag: Tag) -> MentionCandidate {
+    MentionCandidate::Tag {
+        tag_id: tag.id,
+        name: tag.display_name,
+        member_count: tag.member_count,
+    }
+}
+
+/// A directory hit without an email address is left out of a name search: a tenant's separate
+/// admin account "Ada Example (Admin)" has none, and Teams lists only the person's own account.
+fn has_mail_address(user: &User) -> bool {
+    user.mail
+        .as_deref()
+        .is_some_and(|mail| !mail.trim().is_empty())
+}
+
+fn directory_person(user: User) -> PersonCandidate {
+    PersonCandidate {
+        display_name: user
+            .display_name
+            .or_else(|| user.mail.clone())
+            .or(user.user_principal_name)
+            .unwrap_or_default(),
+        mail: user.mail,
+        job_title: user.job_title,
+        user_id: user.id,
+        source: PersonSource::Directory,
+    }
+}
+
+/// The directory matched it on a field we do not hold, like the alias "bto"; Teams lists it too.
+const DIRECTORY_MATCH_TIER: u8 = 5;
+
+fn normalized(query: &str) -> String {
+    query.trim().trim_start_matches('@').trim().to_lowercase()
+}
+
+/// Keeps matches only. Best match first, the incoming order breaks ties.
+fn ranked(
+    candidates: impl Iterator<Item = MentionCandidate>,
+    query: &str,
+) -> Vec<MentionCandidate> {
+    let mut scored: Vec<(u8, MentionCandidate)> = candidates
+        .filter_map(|candidate| Some((match_tier(&candidate, query)?, candidate)))
+        .collect();
+    scored.sort_by_key(|(tier, _)| *tier);
+    scored.into_iter().map(|(_, candidate)| candidate).collect()
+}
+
+fn match_tier(candidate: &MentionCandidate, query: &str) -> Option<u8> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let name = candidate.display_name().to_lowercase();
+    if name.starts_with(query) {
+        return Some(0);
+    }
+    if name
+        .split(|character: char| !character.is_alphanumeric())
+        .any(|word| word.starts_with(query))
+    {
+        return Some(1);
+    }
+    if name.contains(query) {
+        return Some(2);
+    }
+    let MentionCandidate::Person(person) = candidate else {
+        return None;
+    };
+    let mail = person.mail.as_deref().map(str::to_lowercase);
+    match mail {
+        Some(mail) if mail.starts_with(query) => Some(3),
+        Some(mail) if mail.contains(query) => Some(4),
+        _ => (person.source == PersonSource::Directory).then_some(DIRECTORY_MATCH_TIER),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(user_id: &str, name: &str, mail: Option<&str>) -> MentionCandidate {
+        MentionCandidate::Person(PersonCandidate {
+            user_id: user_id.to_owned(),
+            display_name: name.to_owned(),
+            mail: mail.map(str::to_owned),
+            job_title: None,
+            source: PersonSource::Member,
+        })
+    }
+
+    fn names(candidates: Vec<MentionCandidate>) -> Vec<String> {
+        candidates
+            .iter()
+            .map(|candidate| candidate.display_name().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn roster_ids_missing_from_the_member_list_are_unlisted() {
+        let members = [
+            store::MemberRecord {
+                user_id: Some("user-ada".to_owned()),
+                display_name: "Ada Example".to_owned(),
+            },
+            store::MemberRecord {
+                user_id: None,
+                display_name: "Guest".to_owned(),
+            },
+        ];
+        let roster = vec!["user-ada".to_owned(), "user-outside".to_owned()];
+        assert_eq!(unlisted_ids(roster, &members), ["user-outside"]);
+        assert!(unlisted_ids(Vec::new(), &members).is_empty());
+    }
+
+    #[test]
+    fn prefix_beats_word_start_beats_contains() {
+        let ranked = ranked(
+            [
+                person("1", "Maria Adams", None),
+                person("2", "Madame Curie", None),
+                person("3", "Ada Example", None),
+                person("4", "Nobody", None),
+            ]
+            .into_iter(),
+            "ada",
+        );
+        assert_eq!(
+            names(ranked),
+            ["Ada Example", "Maria Adams", "Madame Curie"]
+        );
+    }
+
+    #[test]
+    fn mail_matches_rank_after_name_matches() {
+        let ranked = ranked(
+            [
+                person("1", "Zed", Some("ada@example.com")),
+                person("2", "Ada", None),
+            ]
+            .into_iter(),
+            "ada",
+        );
+        assert_eq!(names(ranked), ["Ada", "Zed"]);
+    }
+
+    #[test]
+    fn a_directory_hit_on_the_alias_stays_after_the_name_matches() {
+        let MentionCandidate::Person(mut alias_hit) = person("1", "Bogdan Example", None) else {
+            unreachable!()
+        };
+        alias_hit.source = PersonSource::Directory;
+        let ranked = ranked(
+            [
+                MentionCandidate::Person(alias_hit),
+                person("2", "Bto Member", None),
+                person("3", "Nobody", None),
+            ]
+            .into_iter(),
+            "bto",
+        );
+        assert_eq!(names(ranked), ["Bto Member", "Bogdan Example"]);
+    }
+
+    #[test]
+    fn empty_query_keeps_the_incoming_order() {
+        let ranked = ranked(
+            [person("1", "B", None), person("2", "A", None)].into_iter(),
+            "",
+        );
+        assert_eq!(names(ranked), ["B", "A"]);
+    }
+
+    #[test]
+    fn candidates_convert_to_the_matching_mention() {
+        let team = MentionCandidate::Team {
+            team_id: "t".to_owned(),
+            name: "Squad".to_owned(),
+        };
+        assert_eq!(team.to_mention(), crate::MentionInput::team("t", "Squad"));
+        let everyone = MentionCandidate::Everyone {
+            chat_id: "19:g".to_owned(),
+        };
+        assert_eq!(
+            everyone.to_mention(),
+            crate::MentionInput::everyone("19:g", "Everyone")
+        );
+        let tag = MentionCandidate::Tag {
+            tag_id: "tag-1".to_owned(),
+            name: "Design".to_owned(),
+            member_count: Some(3),
+        };
+        assert_eq!(
+            tag.to_mention(),
+            crate::MentionInput::tag("tag-1", "Design")
+        );
+    }
+
+    #[test]
+    fn everyone_matches_its_name_like_any_candidate() {
+        let everyone = || MentionCandidate::Everyone {
+            chat_id: "19:g".to_owned(),
+        };
+        assert_eq!(ranked([everyone()].into_iter(), "ev").len(), 1);
+        assert_eq!(ranked([everyone()].into_iter(), "").len(), 1);
+        assert!(ranked([everyone()].into_iter(), "ada").is_empty());
+    }
+
+    #[test]
+    fn the_directory_cache_expires_and_is_bounded() {
+        let mut cache = DirectoryCache::new();
+        cache.put("ada", Vec::new());
+        assert!(cache.get("ada").is_some());
+        assert!(cache.get("bo").is_none());
+        for index in 0..DIRECTORY_CACHE_MAX_QUERIES + 1 {
+            cache.put(&format!("q{index}"), Vec::new());
+        }
+        assert!(cache.entries.len() <= DIRECTORY_CACHE_MAX_QUERIES);
+    }
+}

@@ -1,0 +1,449 @@
+From f00657dddcd9339bbca46053f92832a07d915554 Mon Sep 17 00:00:00 2001
+From: ieum <ieum@local>
+Date: Sun, 6 Dec 2026 16:17:28 +0900
+Subject: [PATCH] perf(canvas-metrics): cache per-paragraph supplemental metric
+ requests
+
+---
+ src/document_core/canvas_metric_requests.rs | 350 +++++++++++++++-----
+ src/document_core/canvas_metrics.rs         |   6 +
+ src/document_core/mod.rs                    |   3 +
+ 3 files changed, 284 insertions(+), 75 deletions(-)
+
+diff --git a/src/document_core/canvas_metric_requests.rs b/src/document_core/canvas_metric_requests.rs
+index 69f216a054..c293088b06 100644
+--- a/src/document_core/canvas_metric_requests.rs
++++ b/src/document_core/canvas_metric_requests.rs
+@@ -12,7 +12,7 @@ use crate::renderer::{
+     TextStyle,
+ };
+ use serde::{Deserialize, Serialize};
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, HashMap, HashSet};
+ use unicode_segmentation::UnicodeSegmentation;
+ 
+ #[derive(Debug, Clone, Serialize)]
+@@ -44,8 +44,136 @@ pub(super) struct PendingCanvasRequests {
+     entries: BTreeMap<String, (CanvasMetricRequest, TextStyle)>,
+ }
+ 
++const MAX_CACHED_PLAIN_PARAGRAPHS: usize = 8192;
++
++#[derive(Default)]
++pub(super) struct CanvasMetricRequestCache {
++    source_key: Option<(u64, u64)>,
++    plain_paragraphs: HashMap<(u64, u64), Vec<(CanvasMetricRequest, TextStyle)>>,
++}
++
++impl CanvasMetricRequestCache {
++    pub(crate) fn clear(&mut self) {
++        self.source_key = None;
++        self.plain_paragraphs.clear();
++    }
++
++    fn prepare_for(&mut self, document_epoch: u64, dpi_bits: u64) {
++        let key = (document_epoch, dpi_bits);
++        if self.source_key != Some(key) {
++            self.plain_paragraphs.clear();
++            self.source_key = Some(key);
++        } else if self.plain_paragraphs.len() >= MAX_CACHED_PLAIN_PARAGRAPHS {
++            self.plain_paragraphs.clear();
++        }
++    }
++}
++
++struct DualFnvHasher {
++    h1: u64,
++    h2: u64,
++}
++
++impl DualFnvHasher {
++    fn new() -> Self {
++        Self {
++            h1: 0xcbf2_9ce4_8422_2325,
++            h2: 0x8422_2325_cbf2_9ce4,
++        }
++    }
++
++    #[inline]
++    fn write_bytes(&mut self, bytes: &[u8]) {
++        for &b in bytes {
++            self.h1 ^= u64::from(b);
++            self.h1 = self.h1.wrapping_mul(0x0000_0100_0000_01b3);
++            self.h2 ^= u64::from(b).wrapping_add(0x9e);
++            self.h2 = self.h2.wrapping_mul(0x0000_0100_0000_01b3);
++        }
++    }
++
++    #[inline]
++    fn write_u64(&mut self, value: u64) {
++        self.write_bytes(&value.to_le_bytes());
++    }
++
++    #[inline]
++    fn finish(self) -> (u64, u64) {
++        (self.h1, self.h2)
++    }
++}
++
++/// Computes a content fingerprint for a plain paragraph (no controls, tags, or dynamic fields).
++/// Paragraphs with controls/tags/fields return `None` and bypass caching for their own runs
++/// while their nested child paragraphs (e.g., table cells) remain eligible for caching.
++fn plain_paragraph_metric_fingerprint(para: &Paragraph) -> Option<(u64, u64)> {
++    if !para.controls.is_empty()
++        || !para.range_tags.is_empty()
++        || !para.field_ranges.is_empty()
++        || !para.layout_field_values.is_empty()
++        || !para.orphan_field_ends.is_empty()
++        || !para.title_marks.is_empty()
++        || !para.markpen_marks.is_empty()
++    {
++        return None;
++    }
++    let mut hasher = DualFnvHasher::new();
++    hasher.write_u64(para.text.len() as u64);
++    hasher.write_bytes(para.text.as_bytes());
++    hasher.write_u64(para.char_offsets.len() as u64);
++    for &offset in &para.char_offsets {
++        hasher.write_u64(u64::from(offset));
++    }
++    hasher.write_u64(para.char_shapes.len() as u64);
++    for cs in &para.char_shapes {
++        hasher.write_u64(u64::from(cs.start_pos));
++        hasher.write_u64(u64::from(cs.char_shape_id));
++    }
++    hasher.write_u64(u64::from(para.para_shape_id));
++    hasher.write_u64(u64::from(para.style_id));
++    hasher.write_u64(u64::from(para.control_mask));
++    hasher.write_u64(u64::from(para.hwpx_axis_shift));
++    hasher.write_u64(para.layout_only_fill_lines as u64);
++    hasher.write_u64(para.line_segs.len() as u64);
++    for seg in &para.line_segs {
++        hasher.write_u64(u64::from(seg.text_start));
++        hasher.write_u64(u64::from(seg.tag));
++        hasher.write_u64(seg.segment_width as u64);
++    }
++    hasher.write_u64(para.literal_figure_spaces.len() as u64);
++    for &idx in &para.literal_figure_spaces {
++        hasher.write_u64(idx as u64);
++    }
++    match &para.nb_space_control_indices {
++        None => hasher.write_u64(0),
++        Some(indices) => {
++            hasher.write_u64(1);
++            hasher.write_u64(indices.len() as u64);
++            for &idx in indices {
++                hasher.write_u64(idx as u64);
++            }
++        }
++    }
++    hasher.write_u64(para.tab_extended.len() as u64);
++    for ext in &para.tab_extended {
++        for &word in ext {
++            hasher.write_u64(u64::from(word));
++        }
++    }
++    match para.numbering_marker.text() {
++        None => hasher.write_u64(0),
++        Some(marker) => {
++            hasher.write_u64(1);
++            hasher.write_u64(marker.len() as u64);
++            hasher.write_bytes(marker.as_bytes());
++        }
++    }
++    Some(hasher.finish())
++}
++
+ struct Collector<'a> {
+     core: &'a DocumentCore,
++    cache: &'a mut CanvasMetricRequestCache,
+     entries: BTreeMap<String, (CanvasMetricRequest, TextStyle)>,
+     work: usize,
+     bytes: usize,
+@@ -58,73 +186,128 @@ impl Collector<'_> {
+         }
+         Ok(())
+     }
+-    fn paragraphs(&mut self, paragraphs: &[Paragraph], depth: usize) -> Result<(), MetricError> {
+-        for para in paragraphs {
+-            self.budget(1 + para.text.len() + para.controls.len(), depth)?;
+-            for line in compose_paragraph_for_metric_requests(para).lines {
+-                for run in line.runs {
+-                    // Markers/overlap have their own paint contracts, not ordinary text.
+-                    if run.footnote_marker.is_some()
+-                        || run.char_overlap.is_some()
+-                        || run.display_text.is_some()
+-                        || run.supplemental_metrics_blocked
++
++    fn merge_entry(
++        &mut self,
++        request: CanvasMetricRequest,
++        style: TextStyle,
++    ) -> Result<(), MetricError> {
++        if self.entries.contains_key(&request.key) {
++            return Ok(());
++        }
++        self.bytes = self.bytes.saturating_add(
++            request.key.len()
++                + request.font.len()
++                + request.cluster.len()
++                + style.font_family.len(),
++        );
++        if self.entries.len() >= MAX_SUPPLEMENTAL_ENTRIES
++            || self.bytes > MAX_SUPPLEMENTAL_KEY_BYTES
++        {
++            return Err(MetricError::LimitExceeded);
++        }
++        let key = request.key.clone();
++        self.entries.insert(key, (request, style));
++        Ok(())
++    }
++
++    fn collect_paragraph_own_entries(
++        &self,
++        para: &Paragraph,
++    ) -> Result<Vec<(CanvasMetricRequest, TextStyle)>, MetricError> {
++        let mut local_entries = Vec::new();
++        let mut local_seen = HashSet::new();
++        let mut local_bytes = 0usize;
++        for line in compose_paragraph_for_metric_requests(para).lines {
++            for run in line.runs {
++                // Markers/overlap have their own paint contracts, not ordinary text.
++                if run.footnote_marker.is_some()
++                    || run.char_overlap.is_some()
++                    || run.display_text.is_some()
++                    || run.supplemental_metrics_blocked
++                {
++                    continue;
++                }
++                let mut style = run.text_style(&self.core.styles);
++                style.supplemental_metrics = None;
++                // only a tab's decision needs the advances, and a tab is never asked for
++                let decisions = char_width_decisions_without_advances(&run.text, &style);
++                let mut index = 0;
++                for cluster in run.text.graphemes(true) {
++                    let count = cluster.chars().count();
++                    let decision = &decisions[index];
++                    index += count;
++                    let ch = cluster.chars().next().unwrap();
++                    if count != 1
++                        || !accepts_prepared_glyph_advance(decision.width_source)
++                        || decision.dash_leader
++                        || ch.is_whitespace()
++                        || ch.is_control()
++                        || crate::renderer::enclosed_pua(ch).is_some()
+                     {
+                         continue;
+                     }
+-                    let mut style = run.text_style(&self.core.styles);
+-                    style.supplemental_metrics = None;
+-                    // only a tab's decision needs the advances, and a tab is never asked for
+-                    let decisions = char_width_decisions_without_advances(&run.text, &style);
+-                    let mut index = 0;
+-                    for cluster in run.text.graphemes(true) {
+-                        let count = cluster.chars().count();
+-                        let decision = &decisions[index];
+-                        index += count;
+-                        let ch = cluster.chars().next().unwrap();
+-                        if count != 1
+-                            || !accepts_prepared_glyph_advance(decision.width_source)
+-                            || decision.dash_leader
+-                            || ch.is_whitespace()
+-                            || ch.is_control()
+-                            || crate::renderer::enclosed_pua(ch).is_some()
+-                        {
+-                            continue;
+-                        }
+-                        let font = CanvasTextFont::for_positioned_text(&style, 0.0)
+-                            .descriptor()
+-                            .to_owned();
+-                        // Validate the same style/scalar/descriptor contract before exposing a request.
+-                        let metric = SupplementalMetric::from_canvas_measurement(
+-                            &style,
+-                            cluster,
+-                            &font,
+-                            font.clone(),
+-                            0.0,
+-                        )?;
+-                        let key = metric.request_key();
+-                        if self.entries.contains_key(&key) {
+-                            continue;
+-                        }
+-                        self.bytes = self.bytes.saturating_add(
+-                            key.len() + font.len() + cluster.len() + style.font_family.len(),
+-                        );
+-                        if self.entries.len() >= MAX_SUPPLEMENTAL_ENTRIES
+-                            || self.bytes > MAX_SUPPLEMENTAL_KEY_BYTES
+-                        {
+-                            return Err(MetricError::LimitExceeded);
++                    let font = CanvasTextFont::for_positioned_text(&style, 0.0)
++                        .descriptor()
++                        .to_owned();
++                    // Validate the same style/scalar/descriptor contract before exposing a request.
++                    let metric = SupplementalMetric::from_canvas_measurement(
++                        &style,
++                        cluster,
++                        &font,
++                        font.clone(),
++                        0.0,
++                    )?;
++                    let key = metric.request_key();
++                    if !local_seen.insert(key.clone()) {
++                        continue;
++                    }
++                    local_bytes = local_bytes.saturating_add(
++                        key.len() + font.len() + cluster.len() + style.font_family.len(),
++                    );
++                    if local_entries.len() >= MAX_SUPPLEMENTAL_ENTRIES
++                        || local_bytes > MAX_SUPPLEMENTAL_KEY_BYTES
++                    {
++                        return Err(MetricError::LimitExceeded);
++                    }
++                    local_entries.push((
++                        CanvasMetricRequest {
++                            key,
++                            cluster: cluster.into(),
++                            font,
++                        },
++                        style.clone(),
++                    ));
++                }
++            }
++        }
++        Ok(local_entries)
++    }
++
++    fn paragraphs(&mut self, paragraphs: &[Paragraph], depth: usize) -> Result<(), MetricError> {
++        for para in paragraphs {
++            self.budget(1 + para.text.len() + para.controls.len(), depth)?;
++            if let Some(fingerprint) = plain_paragraph_metric_fingerprint(para) {
++                if let Some(cached) = self.cache.plain_paragraphs.get(&fingerprint) {
++                    if !cached.is_empty() {
++                        let cached_entries = cached.clone();
++                        for (request, style) in cached_entries {
++                            self.merge_entry(request, style)?;
+                         }
+-                        self.entries.insert(
+-                            key.clone(),
+-                            (
+-                                CanvasMetricRequest {
+-                                    key,
+-                                    cluster: cluster.into(),
+-                                    font,
+-                                },
+-                                style.clone(),
+-                            ),
+-                        );
+                     }
++                } else {
++                    let own_entries = self.collect_paragraph_own_entries(para)?;
++                    for (request, style) in &own_entries {
++                        self.merge_entry(request.clone(), style.clone())?;
++                    }
++                    if self.cache.plain_paragraphs.len() < MAX_CACHED_PLAIN_PARAGRAPHS {
++                        self.cache.plain_paragraphs.insert(fingerprint, own_entries);
++                    }
++                }
++            } else {
++                let own_entries = self.collect_paragraph_own_entries(para)?;
++                for (request, style) in own_entries {
++                    self.merge_entry(request, style)?;
+                 }
+             }
+             for control in &para.controls {
+@@ -192,19 +375,36 @@ impl DocumentCore {
+         context: MetricContext,
+     ) -> Result<CanvasMetricBatch, MetricError> {
+         self.begin_canvas_metric_session(context)?;
+-        let mut collector = Collector {
+-            core: self,
+-            entries: BTreeMap::new(),
+-            work: 0,
+-            bytes: 0,
+-        };
+-        for section in &self.document.sections {
+-            collector.paragraphs(&section.paragraphs, 0)?;
+-            for master in &section.section_def.master_pages {
+-                collector.paragraphs(&master.paragraphs, 0)?;
++        let mut cache = std::mem::take(&mut self.canvas_metrics.as_mut().unwrap().request_cache);
++        cache.prepare_for(self.render_normalization.document_epoch, self.dpi.to_bits());
++        let collect_result = {
++            let mut collector = Collector {
++                core: self,
++                cache: &mut cache,
++                entries: BTreeMap::new(),
++                work: 0,
++                bytes: 0,
++            };
++            let mut result = Ok(());
++            for section in &self.document.sections {
++                if let Err(err) = collector.paragraphs(&section.paragraphs, 0) {
++                    result = Err(err);
++                    break;
++                }
++                for master in &section.section_def.master_pages {
++                    if let Err(err) = collector.paragraphs(&master.paragraphs, 0) {
++                        result = Err(err);
++                        break;
++                    }
++                }
++                if result.is_err() {
++                    break;
++                }
+             }
+-        }
+-        let entries = collector.entries;
++            result.map(|()| collector.entries)
++        };
++        self.canvas_metrics.as_mut().unwrap().request_cache = cache;
++        let entries = collect_result?;
+         let requests = entries.values().map(|(r, _)| r.clone()).collect();
+         let source = self.canvas_metric_source_revision();
+         let session = self.canvas_metrics.as_mut().unwrap();
+diff --git a/src/document_core/canvas_metrics.rs b/src/document_core/canvas_metrics.rs
+index 7a85c88b63..32c375ad1a 100644
+--- a/src/document_core/canvas_metrics.rs
++++ b/src/document_core/canvas_metrics.rs
+@@ -16,12 +16,17 @@ pub(crate) struct CanvasMetricSession {
+     enabled: bool,
+     pub(super) pending: Option<super::canvas_metric_requests::PendingCanvasRequests>,
+     pub(super) next_request: u64,
++    pub(super) request_cache: super::canvas_metric_requests::CanvasMetricRequestCache,
+ }
+ 
+ impl CanvasMetricSession {
+     pub(crate) fn active_snapshot(&self) -> Option<Arc<SupplementalMetricSnapshot>> {
+         self.enabled.then(|| self.store.snapshot()).flatten()
+     }
++
++    pub(crate) fn invalidate_request_cache(&mut self) {
++        self.request_cache.clear();
++    }
+ }
+ 
+ impl DocumentCore {
+@@ -51,6 +56,7 @@ impl DocumentCore {
+             enabled: false,
+             pending: None,
+             next_request: 0,
++            request_cache: Default::default(),
+         }); // dropping the old owner invalidates retained TextStyles too
+         self.styles.supplemental_metrics = None;
+         if was_active {
+diff --git a/src/document_core/mod.rs b/src/document_core/mod.rs
+index e97929b46c..be4af4b261 100644
+--- a/src/document_core/mod.rs
++++ b/src/document_core/mod.rs
+@@ -576,6 +576,9 @@ impl DocumentCore {
+         // source revision이 같아도 스타일 재해소 뒤에는 이전 투영을 재사용하지 않는다.
+         self.render_normalization.sections.fill_with(|| None);
+         self.styles = self.resolve_render_styles();
++        if let Some(session) = self.canvas_metrics.as_mut() {
++            session.invalidate_request_cache();
++        }
+         self.styles.supplemental_metrics = self
+             .canvas_metrics
+             .as_ref()
+-- 
+2.52.0.windows.1
+

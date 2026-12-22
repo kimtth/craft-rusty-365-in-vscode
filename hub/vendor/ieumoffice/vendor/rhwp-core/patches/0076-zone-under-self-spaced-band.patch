@@ -1,0 +1,175 @@
+From 59a6e77777c6698d43833535e28ffe36ebffe4df Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 14:09:29 +0900
+Subject: [PATCH] fix(columns): start a zone under a self-spaced head band as
+ Hangul does (0076)
+
+A head band table whose line carries its own spacing (0072) does not add that spacing
+to the gap before the next zone: Hangul measures the band to its outer bottom margin
+and starts the zone after the zone pad alone. The quiz's right column started 8.4px
+low in our layout (Hangul keeps the same place at 100% and 250% band spacing).
+
+The first paragraph of a multi-column zone that starts mid-page keeps its spacing
+before, as Hangul draws it: the first question sat 16px high, level with the top of
+the right column.
+
+Adds getParagraphLineSegs, a read-only query of a body paragraph's stored lines.
+---
+ src/renderer/layout.rs                  |  9 ++++--
+ src/renderer/typeset/paragraph.rs       | 25 +++++++++++++++
+ src/renderer/typeset/section/columns.rs | 41 ++++++++++++++++++++++++-
+ src/wasm_api.rs                         | 24 +++++++++++++++
+ 4 files changed, 96 insertions(+), 3 deletions(-)
+
+diff --git a/src/renderer/layout.rs b/src/renderer/layout.rs
+index 7ea4d0fe71..bf2fe87fad 100644
+--- a/src/renderer/layout.rs
++++ b/src/renderer/layout.rs
+@@ -7388,8 +7388,13 @@ impl LayoutEngine {
+                     }) && p.text.trim_start().starts_with('<')
+                 })
+                 .unwrap_or(false);
+-            let apply_trailing_ls_subtract =
+-                prev_zone_was_solo && !last_is_tac_band && !last_is_solo_text;
++            // 줄 간격을 스스로 가진 머리 띠(0072)는 한/글 2024 가 그 간격을 구역 사이에 두지
++            // 않는다 — 조판(`columns.rs` 의 `self_spaced_band_spacing`)과 같은 판정이다.
++            let last_is_self_spaced_band =
++                last_is_tac_band && last_para.is_some_and(super::band_line_spaces_itself);
++            let apply_trailing_ls_subtract = prev_zone_was_solo
++                && (!last_is_tac_band || last_is_self_spaced_band)
++                && !last_is_solo_text;
+             let blank_band_tail = (zone_layout.column_areas.len() == 1)
+                 .then(|| {
+                     super::blank_band::stored_blank_tail_spacing(
+diff --git a/src/renderer/typeset/paragraph.rs b/src/renderer/typeset/paragraph.rs
+index ba88f33834..6dd8d5e08c 100644
+--- a/src/renderer/typeset/paragraph.rs
++++ b/src/renderer/typeset/paragraph.rs
+@@ -117,6 +117,31 @@ fn record_stored_column_top_spacing_with_storage<S: crate::storage::Storage>(
+     dpi: f64,
+     storage: &S,
+ ) -> Result<(), S::Error> {
++    // 쪽 가운데서 시작한 단 구역(다단 설정 나누기)의 첫 문단은 단 위쪽이 아니라 흐름 가운데다.
++    // 한/글 2024 는 그 문단 위 간격을 구역 원점 아래에 그대로 둔다(형성평가의 1번 문항:
++    // 오른쪽 단 첫 줄보다 위 간격만큼 아래). 조판은 이미 그 간격을 높이에 세므로, 그리기가
++    // 단 위쪽 간격 제거 규칙으로 버리지 않게 같은 틀을 적는다. 사다리 원점은 첫 줄에서
++    // 그 간격을 뺀 자리다 — 한/글이 저장한 구역(첫 줄 = 위 간격)이든 이어 매긴 사다리든 같다.
++    if st.current_items.is_empty()
++        && st.current_zone_y_offset > 0.5
++        && paragraphs[para_idx].column_type
++            == crate::model::paragraph::ColumnBreakType::MultiColumn
++        && fmt.spacing_before > 0.0
++    {
++        if let Some(first) = paragraphs[para_idx].line_segs.first() {
++            let before = fmt.spacing_before;
++            st.record_stored_column_top_spacing_with_storage(
++                para_idx,
++                crate::renderer::float_placement::StoredColumnTopSpacing {
++                    before,
++                    source_origin_hu: first.vertical_pos
++                        - crate::renderer::px_to_hwpunit(before, dpi),
++                },
++                storage,
++            )?;
++            return Ok(());
++        }
++    }
+     if !st.current_items.is_empty()
+         || (st.current_height - st.current_start_height).abs() > dpi / 7200.0
+         || st.current_start_height.abs() > dpi / 7200.0
+diff --git a/src/renderer/typeset/section/columns.rs b/src/renderer/typeset/section/columns.rs
+index a597bfad66..90fa953947 100644
+--- a/src/renderer/typeset/section/columns.rs
++++ b/src/renderer/typeset/section/columns.rs
+@@ -265,13 +265,52 @@ impl TypesetEngine {
+                 self.dpi,
+             )
+         });
++        // 줄 간격을 스스로 가진 머리 띠(0072)의 그 간격은 구역 사이 여백이 아니다. 한/글 2024 는
++        // 띠 표의 바깥 아래 여백까지 잰 뒤 구역 여백만 두고 새 구역을 시작한다(형성평가: 오른쪽
++        // 단 첫 줄이 띠 줄 간격 8.4px 만큼 위 — 띠 줄 간격을 100%·250% 로 바꿔도 같은 자리).
++        let self_spaced_band_spacing: f64 = if st.col_count <= 1 {
++            (0..para_idx)
++                .rev()
++                .find(|&i| !paragraphs[i].line_segs.is_empty())
++                .filter(|&pi| {
++                    crate::renderer::band_line_spaces_itself(&paragraphs[pi])
++                        && paragraphs[pi].controls.iter().any(|c| {
++                            matches!(c, Control::Table(t)
++                                if t.common.treat_as_char
++                                    && matches!(
++                                        t.common.text_wrap,
++                                        crate::model::shape::TextWrap::TopAndBottom
++                                    ))
++                        })
++                })
++                .map_or(0.0, |pi| hwpunit_to_px(paragraphs[pi].line_segs[0].line_spacing, self.dpi))
++        } else {
++            0.0
++        };
+         let candidate_offset = st.current_zone_y_offset
+-            + (vpos_zone_height - blank_tail_excess - header_entry_pad.unwrap_or(0.0) * 2.0)
++            + (vpos_zone_height
++                - blank_tail_excess
++                - header_entry_pad.unwrap_or(0.0) * 2.0
++                - self_spaced_band_spacing)
+                 .max(0.0)
+             + tac_band_extra
+             + st.current_zone_design_spacing_px / 2.0
+             + new_ds / 2.0
+             + solo_zone_pad;
++        if std::env::var_os("RHWP_DIAG_ZONE").is_some() {
++            eprintln!(
++                "DIAG_ZONE pi={para_idx} cur_zone={:.1} vpos_zone_h={:.1} closing={:.1} band_ls={:.1} tac_extra={:.1} cur_ds={:.1} new_ds={:.1} pad={:.1} cand={:.1}",
++                st.current_zone_y_offset,
++                vpos_zone_height,
++                closing_content_height,
++                self_spaced_band_spacing,
++                tac_band_extra,
++                st.current_zone_design_spacing_px,
++                new_ds,
++                solo_zone_pad,
++                candidate_offset
++            );
++        }
+         let paper_overlay_tail_overflows_page = paragraphs[para_idx].column_type
+             == ColumnBreakType::Column
+             && Self::upcoming_paper_overlay_tail_overflows_page(
+diff --git a/src/wasm_api.rs b/src/wasm_api.rs
+index e686ee5f29..c671faf4fa 100644
+--- a/src/wasm_api.rs
++++ b/src/wasm_api.rs
+@@ -1842,6 +1842,30 @@ impl HwpDocument {
+         ))
+     }
+ 
++    /// 본문 문단의 저장 줄(LINE_SEG)을 JSON 배열로 반환한다 — 읽기 전용 진단.
++    /// `[{"textStart","vpos","lineHeight","lineSpacing","segmentWidth"}]`. 저장 줄이 없으면 `[]`.
++    #[wasm_bindgen(js_name = getParagraphLineSegs)]
++    pub fn get_paragraph_line_segs(&self, section_idx: u32, para_idx: u32) -> Result<String, JsValue> {
++        let para = self
++            .core
++            .document
++            .sections
++            .get(section_idx as usize)
++            .and_then(|s| s.paragraphs.get(para_idx as usize))
++            .ok_or_else(|| JsValue::from_str("문단 인덱스 범위 초과"))?;
++        let lines: Vec<String> = para
++            .line_segs
++            .iter()
++            .map(|l| {
++                format!(
++                    "{{\"textStart\":{},\"vpos\":{},\"lineHeight\":{},\"lineSpacing\":{},\"segmentWidth\":{}}}",
++                    l.text_start, l.vertical_pos, l.line_height, l.line_spacing, l.segment_width
++                )
++            })
++            .collect();
++        Ok(format!("[{}]", lines.join(",")))
++    }
++
+     fn column_def_json(col_def: &crate::model::page::ColumnDef) -> String {
+         let col_type = match col_def.column_type {
+             crate::model::page::ColumnType::Normal => 0,
+-- 
+2.52.0.windows.1
+

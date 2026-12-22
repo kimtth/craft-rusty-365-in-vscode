@@ -1,0 +1,59 @@
+{
+  "name": "crafthub",
+  "displayName": "CraftHub",
+  "description": "Word, Excel, PowerPoint, PDF, 한글, 마인드맵, 다이어그램, 화이트보드를 편집하고 Teams 채팅과 일정을 함께 봅니다.",
+  "version": "0.1.0",
+  "publisher": "crafthub",
+  "private": true,
+  "license": "SEE LICENSE IN NOTICE.md",
+  "engines": { "vscode": "^1.95.0" },
+  "categories": ["Visualization", "Other"],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": true },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "commands": [
+      { "command": "crafthub.newDocument", "title": "새 문서", "category": "CraftHub" },
+      { "command": "crafthub.openTeams", "title": "Teams 채팅 열기", "category": "CraftHub" },
+      { "command": "crafthub.openCalendar", "title": "일정 열기", "category": "CraftHub" }
+    ],
+    "configuration": {
+      "title": "CraftHub",
+      "properties": {
+        "crafthub.teams.demo": {
+          "type": "boolean",
+          "default": false,
+          "description": "Teams에 로그인하지 않고 예제 데이터를 보여 줍니다. 바꾼 뒤 창을 다시 불러오세요."
+        }
+      }
+    },
+    "customEditors": [
+      {
+        "viewType": "crafthub.document",
+        "displayName": "CraftHub",
+        "selector": [
+          { "filenamePattern": "*.{docx,docm,dotx,doc,odt,rtf}" },
+          { "filenamePattern": "*.{xlsx,xlsm,xltx,xls,ods}" },
+          { "filenamePattern": "*.{pptx,potx,ppsx,ppt}" },
+          { "filenamePattern": "*.{pdf,hwp,hwpx,xmind,drawio,dio,whiteboard}" }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "crafthub.source",
+        "displayName": "CraftHub 편집기와 미리보기",
+        "selector": [{ "filenamePattern": "*.{md,markdown,html,htm,csv}" }],
+        "priority": "option"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [{ "id": "crafthub", "title": "CraftHub Teams", "icon": "teams.svg" }]
+    },
+    "views": {
+      "crafthub": [{ "id": "crafthub.teamsView", "name": "Teams", "type": "webview" }]
+    }
+  }
+}

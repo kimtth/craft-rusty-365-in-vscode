@@ -1,0 +1,314 @@
+From 3b1d822f30c3bb9b53e22e5021f2cd200bff7cdc Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 14:40:09 +0900
+Subject: [PATCH] fix(save): keep the lines of a paragraph whose tab widths the
+ app writes after save (0077)
+
+The engine leaves out the stored lines (LINE_SEG) of a regenerated paragraph that holds a
+tab with no width: Hangul does not advance such a tab when it is given lines. The app
+writes the widths it measures into those tabs right after the engine exports the .hwp
+(body and table cells), so the lines were lost for nothing, and a reopened two-column
+page had no place to mark where its right column starts (0075): the left column ran
+past its foot.
+
+A document now carries tab_widths_filled_after_save (not written to the file), set from
+setTabWidthsFilledAfterSave. While it is set, an .hwp save keeps those lines in the body
+and table cells; headers, footers, notes, text boxes, captions and master pages, and
+HWPX, keep the rule. The mark survives undo snapshots and documents swapped in.
+---
+ src/document_core/commands/document.rs |  9 ++++++++
+ src/model/document.rs                  |  5 +++++
+ src/parser/hwpx/mod.rs                 |  1 +
+ src/parser/mod.rs                      |  2 ++
+ src/parser/pdf/allocation.rs           |  1 +
+ src/serializer/cfb_writer.rs           |  1 +
+ src/serializer/cfb_writer/tests.rs     |  6 +++++
+ src/serializer/control.rs              |  6 +++++
+ src/serializer/line_cache.rs           | 31 +++++++++++++++++++++++++-
+ src/wasm_api.rs                        |  7 ++++++
+ 10 files changed, 68 insertions(+), 1 deletion(-)
+
+diff --git a/src/document_core/commands/document.rs b/src/document_core/commands/document.rs
+index bc57ee449b..c8532fe44c 100644
+--- a/src/document_core/commands/document.rs
++++ b/src/document_core/commands/document.rs
+@@ -2857,7 +2857,10 @@ impl DocumentCore {
+             .collect();
+         let sec_count = document.sections.len();
+ 
++        // 저장 직후 탭 너비를 채우는 소비자의 표지는 문서를 바꿔 끼워도 남긴다.
++        let tab_widths_filled_after_save = self.document.tab_widths_filled_after_save;
+         self.document = document;
++        self.document.tab_widths_filled_after_save = tab_widths_filled_after_save;
+         self.pending_cell_format_vpos = false;
+         self.pending_format_tac_host_rows.clear();
+         self.hwp5_edit_session.clear();
+@@ -3966,7 +3969,10 @@ impl DocumentCore {
+     /// 측정값**을 재사용했다.
+     pub fn set_document(&mut self, doc: Document) {
+         self.border_paint_store.clear();
++        // 저장 직후 탭 너비를 채우는 소비자의 표지는 문서를 바꿔 끼워도 남긴다.
++        let tab_widths_filled_after_save = self.document.tab_widths_filled_after_save;
+         self.document = doc;
++        self.document.tab_widths_filled_after_save = tab_widths_filled_after_save;
+         self.host_font_environment = None;
+         self.canvas_metrics = None;
+         self.render_normalization.text_reflowed_tables.clear();
+@@ -4277,7 +4283,10 @@ impl DocumentCore {
+             .position(|(sid, _, _)| *sid == id)
+             .ok_or_else(|| HwpError::RenderError(format!("스냅샷 {} 없음", id)))?;
+         let (_, doc, text_reflowed_table_paths) = self.snapshot_store[idx].clone();
++        // 저장 직후 탭 너비를 채우는 소비자의 표지는 문서를 바꿔 끼워도 남긴다.
++        let tab_widths_filled_after_save = self.document.tab_widths_filled_after_save;
+         self.document = doc;
++        self.document.tab_widths_filled_after_save = tab_widths_filled_after_save;
+         self.restore_text_reflowed_tables_from_snapshot(&text_reflowed_table_paths);
+         self.bump_bin_data_epoch();
+         // 문서를 통째로 갈아끼웠으므로 파생 상태는 전부 새 원본에서 다시 만든다.
+diff --git a/src/model/document.rs b/src/model/document.rs
+index 3d9f354fc5..d7c767d432 100644
+--- a/src/model/document.rs
++++ b/src/model/document.rs
+@@ -121,6 +121,11 @@ pub struct Document {
+     /// 메모 댓글 관계 (댓글 필드 번호, 부모 메모 필드 번호), 댓글을 단 차례.
+     /// HWP `MemoExtended` 스트림·HWPX `Contents/memoExtended.xml` (`model::memo_extended`).
+     pub memo_parents: Vec<(u32, u32)>,
++    /// 저장한 HWP 바이트에서 본문과 그 표 칸의 너비 없는 탭을 찾아 편집기가 잰 너비를 써 넣는
++    /// 소비자가 이 문서를 저장한다(파일에는 실리지 않는다). 그때는 본문과 표 칸에서 너비 없는
++    /// 탭이 든 문단도 줄 캐시를 남긴다 — 탭은 저장 직후 실제 너비를 받으므로 줄 캐시와 너비 0
++    /// 탭이 함께 남지 않는다. 머리말·각주·글상자 같은 다른 글과 HWPX 저장은 그대로다.
++    pub tab_widths_filled_after_save: bool,
+ }
+ 
+ /// 미리보기 데이터 (PrvImage, PrvText 스트림)
+diff --git a/src/parser/hwpx/mod.rs b/src/parser/hwpx/mod.rs
+index 2da1258104..16eef698d8 100644
+--- a/src/parser/hwpx/mod.rs
++++ b/src/parser/hwpx/mod.rs
+@@ -887,6 +887,7 @@ pub(crate) fn parse_hwpx_with_reservation(
+ 
+     let mut doc = Document {
+         memo_parents: Vec::new(),
++        tab_widths_filled_after_save: false,
+         header: model_header,
+         doc_properties,
+         doc_info,
+diff --git a/src/parser/mod.rs b/src/parser/mod.rs
+index de8faea458..918bc3a885 100644
+--- a/src/parser/mod.rs
++++ b/src/parser/mod.rs
+@@ -557,6 +557,7 @@ fn parse_hwp_with_cfb(
+ 
+     let mut doc = Document {
+         memo_parents: Vec::new(),
++        tab_widths_filled_after_save: false,
+         header: model_header,
+         doc_properties,
+         doc_info,
+@@ -1107,6 +1108,7 @@ fn parse_hwp_with_lenient(
+ 
+     let mut doc = Document {
+         memo_parents: Vec::new(),
++        tab_widths_filled_after_save: false,
+         header: model_header,
+         doc_properties,
+         doc_info,
+diff --git a/src/parser/pdf/allocation.rs b/src/parser/pdf/allocation.rs
+index 7ff5d4bc5f..74374814e1 100644
+--- a/src/parser/pdf/allocation.rs
++++ b/src/parser/pdf/allocation.rs
+@@ -447,6 +447,7 @@ impl Allocation<'_> {
+             is_hwpx_variant: _,
+             provenance: _,
+             memo_parents,
++            tab_widths_filled_after_save: _,
+         } = value;
+         self.payload::<(u32, u32)>(memo_parents.len())?;
+         self.reserve_doc_info(doc_info)?;
+diff --git a/src/serializer/cfb_writer.rs b/src/serializer/cfb_writer.rs
+index 722245d8fa..82f4de4c21 100644
+--- a/src/serializer/cfb_writer.rs
++++ b/src/serializer/cfb_writer.rs
+@@ -105,6 +105,7 @@ fn serialize_hwp_inner_with_storage<S: crate::storage::Storage>(
+ where
+     S::Error: std::fmt::Display,
+ {
++    let _tab_widths = super::line_cache::TabWidthsFilledAfterSave::enter(doc);
+     crate::model::section_tail::validate_preservation(doc)
+         .map_err(SerializeError::UnsupportedInput)?;
+     let storage_error = |error| SerializeError::CfbError(format!("{error}"));
+diff --git a/src/serializer/cfb_writer/tests.rs b/src/serializer/cfb_writer/tests.rs
+index 9f77f952e2..7fc1ea3e17 100644
+--- a/src/serializer/cfb_writer/tests.rs
++++ b/src/serializer/cfb_writer/tests.rs
+@@ -45,6 +45,7 @@ fn test_serialize_hwp_empty_document() {
+ fn test_serialize_hwp_cfb_streams() {
+     let doc = Document {
+         memo_parents: Vec::new(),
++        tab_widths_filled_after_save: false,
+         header: FileHeader {
+             version: HwpVersion {
+                 major: 5,
+@@ -105,6 +106,7 @@ fn test_serialize_hwp_cfb_streams() {
+ fn test_serialize_hwp_compressed() {
+     let doc = Document {
+         memo_parents: Vec::new(),
++        tab_widths_filled_after_save: false,
+         header: FileHeader {
+             version: HwpVersion {
+                 major: 5,
+@@ -188,6 +190,7 @@ fn test_full_roundtrip_uncompressed() {
+ 
+     let original = Document {
+         memo_parents: Vec::new(),
++        tab_widths_filled_after_save: false,
+         header: FileHeader {
+             version: HwpVersion {
+                 major: 5,
+@@ -271,6 +274,7 @@ fn test_full_roundtrip_uncompressed() {
+ fn test_full_roundtrip_compressed() {
+     let original = Document {
+         memo_parents: Vec::new(),
++        tab_widths_filled_after_save: false,
+         header: FileHeader {
+             version: HwpVersion {
+                 major: 5,
+@@ -1678,6 +1682,7 @@ fn test_ole_storage_size_prefix_restored() {
+ 
+     let doc = Document {
+         memo_parents: Vec::new(),
++        tab_widths_filled_after_save: false,
+         header: FileHeader {
+             version: HwpVersion {
+                 major: 5,
+@@ -1768,6 +1773,7 @@ fn test_compressed_ole_storage_payload_is_deflated() {
+ 
+     let doc = Document {
+         memo_parents: Vec::new(),
++        tab_widths_filled_after_save: false,
+         header: FileHeader {
+             version: HwpVersion {
+                 major: 5,
+diff --git a/src/serializer/control.rs b/src/serializer/control.rs
+index 827d8d0f76..292bb5c7f3 100644
+--- a/src/serializer/control.rs
++++ b/src/serializer/control.rs
+@@ -702,6 +702,7 @@ pub(crate) fn try_serialize_master_page<S: crate::storage::Storage>(
+             data,
+         },
+     )?;
++    let _not_measured = super::line_cache::TabWidthsFilledAfterSave::suspend();
+     super::body_text::try_serialize_paragraph_list(&master_page.paragraphs, level, records, storage)
+ }
+ 
+@@ -1178,6 +1179,7 @@ fn try_serialize_caption<S: crate::storage::Storage>(
+             data,
+         },
+     )?;
++    let _not_measured = super::line_cache::TabWidthsFilledAfterSave::suspend();
+     super::body_text::try_serialize_paragraph_list(&caption.paragraphs, level, records, storage)
+ }
+ fn write_caption_list<W: std::io::Write>(
+@@ -1353,6 +1355,7 @@ fn serialize_footnote_endnote_list_header(
+     });
+ 
+     // 문단 목록 (LIST_HEADER 와 같은 레벨)
++    let _not_measured = super::line_cache::TabWidthsFilledAfterSave::suspend();
+     serialize_paragraph_list(paragraphs, level, records);
+ }
+ 
+@@ -2587,6 +2590,7 @@ fn try_serialize_text_box_if_present<S: crate::storage::Storage>(
+             records,
+             storage,
+         )?;
++        let _not_measured = super::line_cache::TabWidthsFilledAfterSave::suspend();
+         super::body_text::try_serialize_paragraph_list(
+             &text_box.paragraphs,
+             level,
+@@ -3224,6 +3228,7 @@ fn serialize_list_header_with_paragraphs(
+         data: w.into_bytes(),
+     });
+ 
++    let _not_measured = super::line_cache::TabWidthsFilledAfterSave::suspend();
+     serialize_paragraph_list(paragraphs, level + 1, records);
+ }
+ 
+@@ -3259,6 +3264,7 @@ fn serialize_header_footer_list_header_with_paragraphs(
+     // HWP5 header/footer sub-list paragraphs are siblings of the LIST_HEADER
+     // record, not one level deeper. Hancom 2020 treats the deeper
+     // PARA_HEADER/PARA_TEXT pair as a damaged/modified BodyText contract.
++    let _not_measured = super::line_cache::TabWidthsFilledAfterSave::suspend();
+     serialize_paragraph_list(paragraphs, level, records);
+ }
+ 
+diff --git a/src/serializer/line_cache.rs b/src/serializer/line_cache.rs
+index 90b46a08cf..28c278c38a 100644
+--- a/src/serializer/line_cache.rs
++++ b/src/serializer/line_cache.rs
+@@ -1,7 +1,36 @@
+ //! 외부 소비자에게 전달할 문단 줄 캐시의 유효성.
+ 
++use std::cell::Cell;
++
++use crate::model::document::Document;
+ use crate::model::paragraph::{tab_ext_is_placeholder, Paragraph};
+ 
++thread_local! {
++    static TAB_WIDTHS_FILLED_AFTER_SAVE: Cell<bool> = const { Cell::new(false) };
++}
++
++/// 직렬화 하나가 도는 동안 문서의 [`Document::tab_widths_filled_after_save`] 를 줄 캐시
++/// 판정에 알린다. 끝나면(오류로 끝나도) 이전 값으로 돌린다.
++pub(crate) struct TabWidthsFilledAfterSave(bool);
++
++impl TabWidthsFilledAfterSave {
++    pub(crate) fn enter(doc: &Document) -> Self {
++        Self(TAB_WIDTHS_FILLED_AFTER_SAVE.with(|flag| flag.replace(doc.tab_widths_filled_after_save)))
++    }
++
++    /// 너비를 채우는 소비자가 보지 않는 글(머리말·꼬리말, 각주·미주, 글상자, 캡션, 바탕쪽)을
++    /// 쓰는 동안은 끈다. 그 탭은 너비 없이 남으므로 상위 규칙대로 줄 캐시를 생략한다.
++    pub(crate) fn suspend() -> Self {
++        Self(TAB_WIDTHS_FILLED_AFTER_SAVE.with(|flag| flag.replace(false)))
++    }
++}
++
++impl Drop for TabWidthsFilledAfterSave {
++    fn drop(&mut self) {
++        TAB_WIDTHS_FILLED_AFTER_SAVE.with(|flag| flag.set(self.0));
++    }
++}
++
+ /// 원본 저장 위치의 스냅샷은 현재 줄 수와 대응할 때만 유효하다.
+ pub(super) fn source_vertical_positions(para: &Paragraph) -> Option<&[i32]> {
+     para.source_line_seg_vertical_pos
+@@ -17,7 +46,7 @@ pub(super) fn can_serialize_line_partition(para: &Paragraph) -> bool {
+     if para.stored_text_partition_is_dirty() {
+         return false;
+     }
+-    if para.layout_space_metrics.is_empty() {
++    if para.layout_space_metrics.is_empty() || TAB_WIDTHS_FILLED_AFTER_SAVE.with(Cell::get) {
+         return true;
+     }
+     !para
+diff --git a/src/wasm_api.rs b/src/wasm_api.rs
+index c671faf4fa..93ae4f350c 100644
+--- a/src/wasm_api.rs
++++ b/src/wasm_api.rs
+@@ -1842,6 +1842,13 @@ impl HwpDocument {
+         ))
+     }
+ 
++    /// 저장한 바이트의 너비 없는 탭에 편집기가 잰 너비를 써 넣는 소비자라고 알린다.
++    /// 켜면 너비 없는 탭이 든 문단도 저장할 때 줄 캐시(LINE_SEG)를 남긴다. 파일에는 실리지 않는다.
++    #[wasm_bindgen(js_name = setTabWidthsFilledAfterSave)]
++    pub fn set_tab_widths_filled_after_save(&mut self, on: bool) {
++        self.core.document.tab_widths_filled_after_save = on;
++    }
++
+     /// 본문 문단의 저장 줄(LINE_SEG)을 JSON 배열로 반환한다 — 읽기 전용 진단.
+     /// `[{"textStart","vpos","lineHeight","lineSpacing","segmentWidth"}]`. 저장 줄이 없으면 `[]`.
+     #[wasm_bindgen(js_name = getParagraphLineSegs)]
+-- 
+2.52.0.windows.1
+

@@ -1,0 +1,219 @@
+From 66fabbb04df5604cdb905ba2cd4f2df526e06a85 Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 21:35:38 +0900
+Subject: [PATCH] feat(columns): set the columns from a paragraph on (0069)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Hangul's 다단 설정 나누기 (BreakColDef) puts a column definition at the head of a
+paragraph and marks its break as a multi-column break: from that paragraph to the
+next such break the text runs in other columns. Quizzes and worksheets set their head
+(title, name line, goals) in one column and their questions in two this way.
+setColumnDef only changes the first column definition of a section.
+
+- setColumnDefAt(section, para, json) sets the columns from that paragraph on:
+  count, gap and the line between the columns. It makes the column-setting break when
+  the paragraph has none, and changes the one it has.
+- The column definition is the paragraph's first extended control character, eight
+  code units: the character offsets of its text move by eight so that the saver
+  writes the character. Without it Hangul does not tie the definition to the
+  paragraph and lays the zone out in one column.
+- The first paragraph and paragraphs holding objects are refused.
+---
+ src/document_core/commands/column_zone.rs | 146 ++++++++++++++++++++++
+ src/document_core/commands/mod.rs         |   1 +
+ src/wasm_api.rs                           |  12 ++
+ 3 files changed, 159 insertions(+)
+ create mode 100644 src/document_core/commands/column_zone.rs
+
+diff --git a/src/document_core/commands/column_zone.rs b/src/document_core/commands/column_zone.rs
+new file mode 100644
+index 0000000000..2dd7439d0e
+--- /dev/null
++++ b/src/document_core/commands/column_zone.rs
+@@ -0,0 +1,146 @@
++//! 다단 설정 나누기: 구역 중간의 한 문단부터 단 수를 바꾼다.
++//!
++//! 한/글의 「쪽 → 다단 설정 나누기」(`BreakColDef`)는 그 문단의 머리에 단 정의(`cold`)를
++//! 하나 더 두고 문단의 나누기 종류를 다단 나누기로 적는다. 그 문단부터 다음 다단 설정
++//! 나누기까지가 새 단 구역이다. 시험지·학습지가 머리(제목·이름 칸·학습 목표)는 한 단으로,
++//! 문항은 두 단으로 짜는 꼴이 이것이다.
++//!
++//! `set_column_def_native` 는 구역의 첫 단 정의만 고친다. 여기서는 지정한 문단의 단 정의를
++//! 고치고, 없으면 `break_at_cursor`의 `colDef` 와 같은 꼴로 만든다.
++
++use crate::document_core::DocumentCore;
++use crate::error::HwpError;
++use crate::model::control::Control;
++use crate::model::page::{ColumnDef, ColumnDirection, ColumnType};
++use crate::model::paragraph::ColumnBreakType;
++
++/// 문단 머리 표식 하나가 글자 흐름에서 차지하는 칸(모델 규약).
++const MARKER_UNITS: u32 = 8;
++
++impl DocumentCore {
++    /// `para` 문단부터 단을 `json` 대로 짠다.
++    ///
++    /// `json`: `{"count":1..=8, "spacingHu":i16, "separator":{"type":0..=7,"width":0..=15,"color":"#rrggbb"}?}`.
++    /// 그 문단이 구역의 첫 문단이면 구역의 첫 단 정의를 고친다. 다른 문단이면 그 문단에
++    /// 다단 설정 나누기를 두거나(없을 때) 있는 것을 고친다. 개체를 품은 문단에는 두지 않는다.
++    pub fn set_column_def_at_native(
++        &mut self,
++        section_idx: usize,
++        para_idx: usize,
++        json: &str,
++    ) -> Result<String, HwpError> {
++        use super::super::helpers::css_color_to_bgr;
++
++        let refuse = |message: &str| HwpError::RenderError(message.to_string());
++        let value: serde_json::Value =
++            serde_json::from_str(json).map_err(|_| refuse("JSON 객체여야 합니다"))?;
++        let count = value
++            .get("count")
++            .and_then(serde_json::Value::as_u64)
++            .filter(|c| (1..=8).contains(c))
++            .ok_or_else(|| refuse("count 는 1~8 이어야 합니다"))? as u16;
++        let spacing = value
++            .get("spacingHu")
++            .map(|s| {
++                s.as_i64()
++                    .and_then(|s| i16::try_from(s).ok())
++                    .filter(|s| *s >= 0)
++                    .ok_or_else(|| refuse("spacingHu 는 0~32767 이어야 합니다"))
++            })
++            .transpose()?
++            .unwrap_or(0);
++        let separator = match value.get("separator") {
++            None | Some(serde_json::Value::Null) => None,
++            Some(sep) => {
++                let line_type = sep
++                    .get("type")
++                    .and_then(serde_json::Value::as_u64)
++                    .filter(|t| *t <= 7)
++                    .ok_or_else(|| refuse("separator.type 은 0~7 이어야 합니다"))?
++                    as u8;
++                let width = sep
++                    .get("width")
++                    .and_then(serde_json::Value::as_u64)
++                    .filter(|w| *w <= 15)
++                    .map(|w| w as u8);
++                let color = sep
++                    .get("color")
++                    .and_then(serde_json::Value::as_str)
++                    .filter(|c| c.len() == 7 && c.bytes().skip(1).all(|b| b.is_ascii_hexdigit()))
++                    .and_then(css_color_to_bgr);
++                Some((line_type, width, color))
++            }
++        };
++
++        let section = self
++            .document
++            .sections
++            .get_mut(section_idx)
++            .ok_or_else(|| refuse("구역이 없습니다"))?;
++        let para = section
++            .paragraphs
++            .get_mut(para_idx)
++            .ok_or_else(|| refuse("문단이 없습니다"))?;
++        let existing = para
++            .controls
++            .iter()
++            .position(|c| matches!(c, Control::ColumnDef(_)));
++        let index = match existing {
++            Some(index) => index,
++            None => {
++                if para_idx == 0 {
++                    return Err(refuse("첫 문단의 단은 setColumnDef 로 바꿉니다"));
++                }
++                if !para.controls.is_empty() {
++                    return Err(refuse("개체가 있는 문단에는 다단 설정 나누기를 두지 않습니다"));
++                }
++                para.column_type = ColumnBreakType::MultiColumn;
++                para.controls.insert(
++                    0,
++                    Control::ColumnDef(ColumnDef {
++                        column_count: 1,
++                        same_width: true,
++                        direction: ColumnDirection::LeftToRight,
++                        ..Default::default()
++                    }),
++                );
++                if !para.ctrl_data_records.is_empty() {
++                    para.ctrl_data_records.insert(0, None);
++                }
++                // 단 정의는 문단 글자 흐름 맨 앞의 확장 제어 문자(8칸)다. 글자 자리를 그만큼
++                // 밀어야 저장기가 그 빈자리에 제어 문자를 쓴다. 빠지면 한/글이 단 정의를
++                // 문단에 붙이지 못해 새 단 구역을 무시한다.
++                for offset in para.char_offsets.iter_mut() {
++                    *offset += MARKER_UNITS;
++                }
++                para.char_count += MARKER_UNITS;
++                0
++            }
++        };
++        if let Some(Control::ColumnDef(cd)) = para.controls.get_mut(index) {
++            cd.column_count = count;
++            cd.column_type = ColumnType::Normal;
++            cd.same_width = true;
++            cd.spacing = spacing;
++            cd.widths.clear();
++            cd.gaps.clear();
++            // HWP 저장은 raw_attr 가 있으면 그 값을 쓴다 — 바꾼 필드로 다시 만들게 한다.
++            cd.raw_attr = 0;
++            if let Some((line_type, width, color)) = separator {
++                cd.separator_type = line_type;
++                if let Some(width) = width {
++                    cd.separator_width = width;
++                }
++                if let Some(color) = color {
++                    cd.separator_color = color;
++                }
++            }
++        }
++
++        // 단 폭이 바뀐 문단의 줄을 새 폭으로 다시 나누고 쪽을 다시 짠다.
++        section.raw_stream = None;
++        self.reflow_body_paragraphs_in_section(section_idx);
++        self.rebuild_section(section_idx);
++        Ok(format!("{{\"ok\":true,\"para\":{}}}", para_idx))
++    }
++}
+diff --git a/src/document_core/commands/mod.rs b/src/document_core/commands/mod.rs
+index ab5755bf72..afb32219fa 100644
+--- a/src/document_core/commands/mod.rs
++++ b/src/document_core/commands/mod.rs
+@@ -7,6 +7,7 @@ mod border_paint_structure;
+ mod bullet_create;
+ mod clipboard;
+ mod clone_identity;
++mod column_zone;
+ // 덧말·글자 겹침 넣기와 고치기.
+ mod compose_controls;
+ pub use compose_controls::ComposeHost;
+diff --git a/src/wasm_api.rs b/src/wasm_api.rs
+index aa8fd6eb87..3cfbd86010 100644
+--- a/src/wasm_api.rs
++++ b/src/wasm_api.rs
+@@ -3223,6 +3223,18 @@ impl HwpDocument {
+             .map_err(|e| e.into())
+     }
+ 
++    /// 다단 설정 나누기: 그 문단부터 단을 바꾼다 (`{"count","spacingHu","separator"?}`).
++    #[wasm_bindgen(js_name = setColumnDefAt)]
++    pub fn set_column_def_at(
++        &mut self,
++        section_idx: u32,
++        para_idx: u32,
++        json: &str,
++    ) -> Result<String, JsValue> {
++        self.set_column_def_at_native(section_idx as usize, para_idx as usize, json)
++            .map_err(|e| e.into())
++    }
++
+     /// 현재 문단을 이전 문단에 병합한다 (Backspace at start).
+     ///
+     /// para_idx의 텍스트가 para_idx-1에 결합되고 para_idx는 삭제된다.
+-- 
+2.52.0.windows.1
+

@@ -1,0 +1,222 @@
+From 023eeb297de77fb0d9e94cabdf25021cb03c9826 Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 23:30:00 +0900
+Subject: [PATCH] fix(save): keep the lines of a tab paragraph in an .hwpx save
+ when the app fills the widths (0079)
+
+0077 lets an .hwp save keep the stored lines of a regenerated body or table-cell paragraph
+that holds a tab with no width, while the document is marked tab_widths_filled_after_save:
+the app writes the measured width into those tabs right after the save. The mark did not
+reach the HWPX writer, so an .hwpx save still dropped the lines of such a paragraph, typed
+in the editor, while an .hwp save of the same document kept them.
+
+The HWPX writer now takes the mark for the whole save and suspends it while it writes the
+paragraph lists the app does not measure: headers and footers, footnotes and endnotes,
+text boxes, captions, master pages, hidden comments and memos. Those keep the rule. A
+document without the mark is saved as before. Lines the engine made itself (bit 31) are
+still left out of an .hwpx save, as before (#5847).
+---
+ src/model/document.rs              |  4 +--
+ src/serializer/hwpx/master_page.rs |  1 +
+ src/serializer/hwpx/mod.rs         | 52 ++++++++++++++++++++++++++++++
+ src/serializer/hwpx/section.rs     |  4 +++
+ src/serializer/hwpx/shape.rs       |  1 +
+ src/serializer/hwpx/table.rs       |  5 ++-
+ src/serializer/line_cache.rs       |  3 +-
+ src/wasm_api.rs                    |  3 +-
+ 8 files changed, 68 insertions(+), 5 deletions(-)
+
+diff --git a/src/model/document.rs b/src/model/document.rs
+index d7c767d432..908b712235 100644
+--- a/src/model/document.rs
++++ b/src/model/document.rs
+@@ -121,10 +121,10 @@ pub struct Document {
+     /// 메모 댓글 관계 (댓글 필드 번호, 부모 메모 필드 번호), 댓글을 단 차례.
+     /// HWP `MemoExtended` 스트림·HWPX `Contents/memoExtended.xml` (`model::memo_extended`).
+     pub memo_parents: Vec<(u32, u32)>,
+-    /// 저장한 HWP 바이트에서 본문과 그 표 칸의 너비 없는 탭을 찾아 편집기가 잰 너비를 써 넣는
++    /// 저장한 HWP·HWPX 바이트에서 본문과 그 표 칸의 너비 없는 탭을 찾아 편집기가 잰 너비를 써 넣는
+     /// 소비자가 이 문서를 저장한다(파일에는 실리지 않는다). 그때는 본문과 표 칸에서 너비 없는
+     /// 탭이 든 문단도 줄 캐시를 남긴다 — 탭은 저장 직후 실제 너비를 받으므로 줄 캐시와 너비 0
+-    /// 탭이 함께 남지 않는다. 머리말·각주·글상자 같은 다른 글과 HWPX 저장은 그대로다.
++    /// 탭이 함께 남지 않는다. 머리말·각주·글상자·캡션·바탕쪽·메모 같은 다른 글은 그대로다.
+     pub tab_widths_filled_after_save: bool,
+ }
+ 
+diff --git a/src/serializer/hwpx/master_page.rs b/src/serializer/hwpx/master_page.rs
+index dbcfe7b55c..04de3a2cc7 100644
+--- a/src/serializer/hwpx/master_page.rs
++++ b/src/serializer/hwpx/master_page.rs
+@@ -81,6 +81,7 @@ where
+ 
+     let mut body = String::new();
+     let mut vert_cursor: u32 = 0;
++    let _not_measured = crate::serializer::line_cache::TabWidthsFilledAfterSave::suspend();
+     for p in &mp.paragraphs {
+         let (runs, linesegs, advance) =
+             render_paragraph_parts_with_storage(p, vert_cursor, ctx, storage)?;
+diff --git a/src/serializer/hwpx/mod.rs b/src/serializer/hwpx/mod.rs
+index 1b49babe67..4bc5096297 100644
+--- a/src/serializer/hwpx/mod.rs
++++ b/src/serializer/hwpx/mod.rs
+@@ -139,6 +139,7 @@ where
+ {
+     use static_assets::*;
+ 
++    let _tab_widths = crate::serializer::line_cache::TabWidthsFilledAfterSave::enter(doc);
+     // 1-pass: ID 풀 구성
+     let mut ctx = SerializeContext::try_collect_from_document(doc, storage, reservation)?;
+ 
+@@ -1863,6 +1864,57 @@ mod tests {
+         assert!(xml.contains(r#"textpos="4" vertpos="3200""#));
+     }
+ 
++    /// 재조판한 문단의 너비 없는 탭 — 저장 직후 앱이 너비를 채우는 문서(0077)는 HWPX 에서도
++    /// 본문 문단의 linesegarray 를 남기고, 앱이 재지 않는 머리말 문단은 종전대로 생략한다.
++    fn tab_paragraph_with_lines() -> crate::model::paragraph::Paragraph {
++        let mut para = crate::model::paragraph::Paragraph::default();
++        para.text = "A\tB".to_string();
++        para.tab_extended = vec![[0; 7]];
++        para.layout_space_metrics = vec![(0, crate::model::paragraph::SpaceMetric::Stored)];
++        para.line_segs.push(crate::model::paragraph::LineSeg {
++            line_height: 1000,
++            text_height: 1000,
++            baseline_distance: 850,
++            line_spacing: 600,
++            tag: crate::model::paragraph::LineSeg::TAG_SINGLE_SEGMENT_LINE,
++            ..Default::default()
++        });
++        para
++    }
++
++    fn section0_with_tab_paragraphs(filled: bool) -> String {
++        let mut doc = Document::default();
++        doc.tab_widths_filled_after_save = filled;
++        let mut section = crate::model::document::Section::default();
++        let mut host = tab_paragraph_with_lines();
++        host.controls.push(crate::model::control::Control::Header(Box::new(crate::model::header_footer::Header {
++            paragraphs: vec![tab_paragraph_with_lines()],
++            ..Default::default()
++        })));
++        section.paragraphs.push(host);
++        doc.sections.push(section);
++        let bytes = serialize_hwpx(&doc).expect("serialize");
++        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("zip");
++        let mut sec0 = archive.by_name("Contents/section0.xml").expect("section0");
++        let mut xml = String::new();
++        std::io::Read::read_to_string(&mut sec0, &mut xml).expect("read");
++        xml
++    }
++
++    #[test]
++    fn tab_paragraph_lines_kept_in_body_when_widths_filled_after_save() {
++        let filled = section0_with_tab_paragraphs(true);
++        let header = filled.find("<hp:header").expect("header: {filled}");
++        let header_end = filled.find("</hp:header>").expect("header end");
++        let inside = &filled[header..header_end];
++        assert!(!inside.contains("<hp:linesegarray"), "header keeps the rule: {inside}");
++        let outside = format!("{}{}", &filled[..header], &filled[header_end..]);
++        assert_eq!(outside.matches("<hp:linesegarray").count(), 1, "body lines: {filled}");
++
++        let bare = section0_with_tab_paragraphs(false);
++        assert!(!bare.contains("<hp:linesegarray"), "no measuring consumer: {bare}");
++    }
++
+     #[test]
+     fn task1380_no_linesegarray_when_ir_has_none() {
+         // 파서가 zero-default 를 주입하지 않으므로(#1380) IR 에 lineseg 없는 문단은
+diff --git a/src/serializer/hwpx/section.rs b/src/serializer/hwpx/section.rs
+index 93fb4145ef..5fa26c3f59 100644
+--- a/src/serializer/hwpx/section.rs
++++ b/src/serializer/hwpx/section.rs
+@@ -3491,6 +3491,7 @@ where
+                         )
+                         .map_err(xml_error)?;
+                     let mut vert_cursor: u32 = 0;
++                    let _not_measured = crate::serializer::line_cache::TabWidthsFilledAfterSave::suspend();
+                     for para in &f.memo_paragraphs {
+                         ctx.para_shape_ids.reference(para.para_shape_id);
+                         let sid = ctx.effective_style_id(para.style_id);
+@@ -4051,6 +4052,7 @@ where
+         ),
+     )?;
+     let mut vert_cursor: u32 = 0;
++    let _not_measured = crate::serializer::line_cache::TabWidthsFilledAfterSave::suspend();
+     for p in h.paragraphs.iter() {
+         let (runs, linesegs, advance) =
+             render_paragraph_parts_with_storage(p, vert_cursor, ctx, storage)?;
+@@ -4961,6 +4963,7 @@ where
+         ),
+     )?;
+     let mut vert_cursor: u32 = 0;
++    let _not_measured = crate::serializer::line_cache::TabWidthsFilledAfterSave::suspend();
+     for p in paragraphs.iter() {
+         let (runs, linesegs, advance) =
+             render_paragraph_parts_with_storage(p, vert_cursor, ctx, storage)?;
+@@ -5012,6 +5015,7 @@ where
+         .push_str(&mut out, &render_sub_list_open_with_storage(None, storage)?)
+         .map_err(xml_error)?;
+     let mut vert_cursor: u32 = 0;
++    let _not_measured = crate::serializer::line_cache::TabWidthsFilledAfterSave::suspend();
+     for p in hc.paragraphs.iter() {
+         ctx.para_shape_ids.reference(p.para_shape_id);
+         let sid = ctx.effective_style_id(p.style_id);
+diff --git a/src/serializer/hwpx/shape.rs b/src/serializer/hwpx/shape.rs
+index c106e5c426..1db86c3600 100644
+--- a/src/serializer/hwpx/shape.rs
++++ b/src/serializer/hwpx/shape.rs
+@@ -729,6 +729,7 @@ where
+         // sub_list_depth: 글상자 경로 한정 colPr 인라인 방출 스코프 (#1379 3단계).
+         ctx.sub_list_depth += 1;
+         let mut vert_cursor: u32 = 0;
++        let _not_measured = crate::serializer::line_cache::TabWidthsFilledAfterSave::suspend();
+         for para in tb.paragraphs.iter() {
+             ctx.para_shape_ids.reference(para.para_shape_id);
+             let sid = ctx.effective_style_id(para.style_id);
+diff --git a/src/serializer/hwpx/table.rs b/src/serializer/hwpx/table.rs
+index aa8ea65436..68e8950172 100644
+--- a/src/serializer/hwpx/table.rs
++++ b/src/serializer/hwpx/table.rs
+@@ -613,7 +613,10 @@ where
+         ],
+         storage,
+     )?;
+-    write_sub_list_paragraphs_with_storage(w, &caption.paragraphs, ctx, storage)?;
++    {
++        let _not_measured = crate::serializer::line_cache::TabWidthsFilledAfterSave::suspend();
++        write_sub_list_paragraphs_with_storage(w, &caption.paragraphs, ctx, storage)?;
++    }
+     end_tag_with_storage(w, "hp:subList", storage)?;
+     end_tag_with_storage(w, "hp:caption", storage)?;
+     Ok(())
+diff --git a/src/serializer/line_cache.rs b/src/serializer/line_cache.rs
+index 28c278c38a..487301b3e7 100644
+--- a/src/serializer/line_cache.rs
++++ b/src/serializer/line_cache.rs
+@@ -18,7 +18,8 @@ impl TabWidthsFilledAfterSave {
+         Self(TAB_WIDTHS_FILLED_AFTER_SAVE.with(|flag| flag.replace(doc.tab_widths_filled_after_save)))
+     }
+ 
+-    /// 너비를 채우는 소비자가 보지 않는 글(머리말·꼬리말, 각주·미주, 글상자, 캡션, 바탕쪽)을
++    /// 너비를 채우는 소비자가 보지 않는 글(머리말·꼬리말, 각주·미주, 글상자, 캡션, 바탕쪽,
++    /// 숨은 설명, HWPX 메모)을
+     /// 쓰는 동안은 끈다. 그 탭은 너비 없이 남으므로 상위 규칙대로 줄 캐시를 생략한다.
+     pub(crate) fn suspend() -> Self {
+         Self(TAB_WIDTHS_FILLED_AFTER_SAVE.with(|flag| flag.replace(false)))
+diff --git a/src/wasm_api.rs b/src/wasm_api.rs
+index 93ae4f350c..069dacb387 100644
+--- a/src/wasm_api.rs
++++ b/src/wasm_api.rs
+@@ -1843,7 +1843,8 @@ impl HwpDocument {
+     }
+ 
+     /// 저장한 바이트의 너비 없는 탭에 편집기가 잰 너비를 써 넣는 소비자라고 알린다.
+-    /// 켜면 너비 없는 탭이 든 문단도 저장할 때 줄 캐시(LINE_SEG)를 남긴다. 파일에는 실리지 않는다.
++    /// 켜면 본문과 표 칸에서 너비 없는 탭이 든 문단도 저장할 때 줄 캐시(HWP LINE_SEG,
++    /// HWPX linesegarray)를 남긴다. 파일에는 실리지 않는다.
+     #[wasm_bindgen(js_name = setTabWidthsFilledAfterSave)]
+     pub fn set_tab_widths_filled_after_save(&mut self, on: bool) {
+         self.core.document.tab_widths_filled_after_save = on;
+-- 
+2.52.0.windows.1
+

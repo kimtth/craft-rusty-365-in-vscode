@@ -1,0 +1,32 @@
+[
+  {
+    "name": "wordcraft",
+    "url": "https://github.com/storytold/wordcraft",
+    "commit": "aaae1ea34204983591c73310201832b0d2e06d65"
+  },
+  {
+    "name": "gridcraft",
+    "url": "https://github.com/storytold/gridcraft",
+    "commit": "7dc18bcfbf60dd0ac59f4db5397d706f731cde82"
+  },
+  {
+    "name": "deckcraft",
+    "url": "https://github.com/storytold/deckcraft",
+    "commit": "54bbcbda07f9a925abf4132643c55130adb1a9aa"
+  },
+  {
+    "name": "pdfcraft",
+    "url": "https://github.com/storytold/pdfcraft",
+    "commit": "8df5cf342add50546320ef0135fc9cdee94a3915"
+  },
+  {
+    "name": "rusty-teams",
+    "url": "https://github.com/danieldaeschle/rusty-teams",
+    "commit": "07ec605a1f8b2dd944e02ae2c173fbc45f84ed13"
+  },
+  {
+    "name": "ieumoffice",
+    "url": "https://github.com/pblsketch/ieumoffice",
+    "commit": "1cbcb0ccbd34155bdd411cf72b65fa3ba3f346a0"
+  }
+]

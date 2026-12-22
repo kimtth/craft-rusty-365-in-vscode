@@ -1,0 +1,76 @@
+# Reference projects, kept locally only
+/refs/
+
+# Atomic-write leftovers from embedding, normalization, and review scripts
+# Keep final datasets, embedding vectors, review evidence, and backups eligible.
+*.tmp
+
+# Temporary files and scratch directories
+*.temp
+tmp/
+temp/
+.tmp/
+.temp/
+*.log
+*.swp
+*.swo
+*~
+*.rej
+
+# Office / LibreOffice lock files (keep review workbooks themselves)
+~$*
+.~lock.*#
+
+# Local investigation notes (not for publication)
+/UNCONFIRMED_ASSUMPTIONS.md
+/docs/UNCONFIRMED_ASSUMPTIONS.md
+
+# IDE and editor files
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Troubleshooting and debug files
+debug/
+logs/
+*.stackdump
+core.*
+
+# Build and dependency directories
+node_modules/
+dist/
+build/
+!/encarta/7z/build/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+
+# Environment files
+.env
+.env.local
+.venv/
+env/
+venv/
+
+# Package manager lock files (optional, uncomment if needed)
+# package-lock.json
+# yarn.lock
+
+# IDE temp files
+*.code-workspace
+.DS_Store
+*.pid
+*.seed
+*.npz

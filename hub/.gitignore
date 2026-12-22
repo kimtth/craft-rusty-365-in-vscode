@@ -1,0 +1,17 @@
+/target/
+/dist/
+/.cache/
+node_modules/
+*.vsix
+/vendor/ieumoffice/vendor/drawio/.cache/
+
+# Copied into the extension by the build
+/vscode/web
+/vscode/bin/
+
+# The root rules for build output and dumps would leave these sources out
+!/vendor/**/build/
+!/vendor/**/core.rs
+
+# Test certificates with private keys: not needed to build, and secret scanners report them
+/vendor/pdfcraft/crates/sign/tests/data/

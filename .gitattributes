@@ -1,0 +1,2 @@
+# Copied projects stay byte for byte as their authors wrote them
+hub/vendor/** -text

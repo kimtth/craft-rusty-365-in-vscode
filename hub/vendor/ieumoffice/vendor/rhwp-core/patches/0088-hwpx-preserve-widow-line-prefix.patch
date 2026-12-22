@@ -1,0 +1,224 @@
+diff --git a/src/document_core/commands/text_editing.rs b/src/document_core/commands/text_editing.rs
+index cb29bb1..9c6f511 100644
+--- a/src/document_core/commands/text_editing.rs
++++ b/src/document_core/commands/text_editing.rs
+@@ -19,6 +19,7 @@ use crate::model::shape::{ShapeObject, TextWrap, VertRelTo};
+ use crate::model::style::Alignment;
+ use crate::renderer::composer::{
+     compose_paragraph, control_owns_body_band, layout_picture_band, reflow_line_segs, ParagraphBox,
++    StoredLastLine,
+ };
+ use crate::renderer::page_layout::PageLayoutInfo;
+ use crate::renderer::pagination::PageItem;
+@@ -1854,7 +1855,7 @@ impl DocumentCore {
+                 );
+             }
+         };
+-        self.apply_body_text_edit(section_idx, para_idx, char_offset, &apply_delete)?;
++        self.apply_body_text_edit(section_idx, para_idx, char_offset, &apply_delete, None)?;
+ 
+         self.event_log.push(DocumentEvent::TextDeleted {
+             section: section_idx,
+@@ -1892,11 +1893,22 @@ impl DocumentCore {
+         let apply_replace = |para: &mut Paragraph| {
+             para.replace_text_inheriting_char_shapes(char_offset, length, text);
+         };
++        let tail = if new_chars_count == length && self.effective_layout_profile().hwpx_container()
++        {
++            StoredLastLine::capture(
++                &self.document.sections[section_idx].paragraphs[para_idx],
++                char_offset,
++                text,
++            )
++        } else {
++            None
++        };
+         self.apply_body_text_edit(
+             section_idx,
+             para_idx,
+             char_offset + new_chars_count,
+             &apply_replace,
++            tail,
+         )?;
+ 
+         self.event_log.push(DocumentEvent::TextDeleted {
+@@ -1949,6 +1961,7 @@ impl DocumentCore {
+         para_idx: usize,
+         caret_char_offset: usize,
+         apply: &dyn Fn(&mut Paragraph),
++        tail: Option<StoredLastLine>,
+     ) -> Result<(), HwpError> {
+         self.hwp5_edit_session
+             .note_body_text_edit(section_idx, para_idx);
+@@ -1975,7 +1988,7 @@ impl DocumentCore {
+             let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(
+                 &self.document.sections[section_idx].paragraphs[para_idx],
+             );
+-            self.reflow_paragraph(section_idx, para_idx);
++            self.reflow_body_after_edit(section_idx, para_idx, tail);
+             let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
+             crate::renderer::composer::recalculate_section_vpos(
+                 &mut self.document.sections[section_idx].paragraphs,
+@@ -2047,6 +2060,15 @@ impl DocumentCore {
+ 
+     /// 지정된 문단의 line_segs를 컬럼 너비 기반으로 재계산한다.
+     pub(crate) fn reflow_paragraph(&mut self, section_idx: usize, para_idx: usize) {
++        self.reflow_body_after_edit(section_idx, para_idx, None);
++    }
++
++    fn reflow_body_after_edit(
++        &mut self,
++        section_idx: usize,
++        para_idx: usize,
++        tail: Option<StoredLastLine>,
++    ) {
+         let section = &self.document.sections[section_idx];
+         let page_def = &section.section_def.page_def;
+         // 해당 문단에 적용되는 ColumnDef를 찾음 (구역 내 다단↔단일단 전환 지원)
+@@ -2086,12 +2108,13 @@ impl DocumentCore {
+         } else {
+             None
+         };
+-        reflow_line_segs(
+-            &mut self.document.sections[section_idx].paragraphs[para_idx],
+-            ParagraphBox::body_for_style(column_width, para_style, self.dpi),
+-            &self.styles,
+-            self.dpi,
+-        );
++        let area = ParagraphBox::body_for_style(column_width, para_style, self.dpi);
++        let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
++        if continuation.is_none()
++            || !tail.is_some_and(|edit| edit.refill(para, &area, &self.styles, self.dpi))
++        {
++            reflow_line_segs(para, area, &self.styles, self.dpi);
++        }
+         // 원고지 구역: 칸 수로 줄을 다시 나누고, 문단 세로 위치를 셈하는 줄 간격을 격자에 맞춘다.
+         let document = &mut self.document;
+         crate::renderer::cell_grid::fit_body_paragraph(
+diff --git a/src/renderer/composer.rs b/src/renderer/composer.rs
+index 4f8205b..b398f0f 100644
+--- a/src/renderer/composer.rs
++++ b/src/renderer/composer.rs
+@@ -369,7 +369,8 @@ pub(crate) use line_breaking::{
+     paragraph_flow_end, recalculate_section_vpos, reflow_line_segs,
+     reflow_line_segs_after_cell_split, reflow_line_segs_after_cell_text_edit,
+     reflow_line_segs_in_stored_section, restamp_indentation, row_is_carved_from_box,
+-    supports_picture_band_frame_controls, tokenize_paragraph, BreakToken, StoredRowMissPolicy,
++    supports_picture_band_frame_controls, tokenize_paragraph, BreakToken, StoredLastLine,
++    StoredRowMissPolicy,
+ };
+ 
+ #[cfg(test)]
+diff --git a/src/renderer/composer/line_breaking.rs b/src/renderer/composer/line_breaking.rs
+index 66d79cd..95e8d44 100644
+--- a/src/renderer/composer/line_breaking.rs
++++ b/src/renderer/composer/line_breaking.rs
+@@ -4754,6 +4754,108 @@ enum FrameStart {
+     SourceUtf16(u32),
+ }
+ 
++/// A replacement at the start of a line moves its stored offset during the
++/// delete/insert pair. Keep its pre-edit position and the preceding space rules.
++pub(crate) struct StoredLastLine {
++    start: usize,
++    prefix_metrics: Vec<(u32, SpaceMetric)>,
++}
++
++impl StoredLastLine {
++    pub(crate) fn capture(para: &Paragraph, offset: usize, replacement: &str) -> Option<Self> {
++        let (last, prefix) = para.line_segs.split_last()?;
++        if prefix.len() < 3
++            || prefix.last()?.vertical_pos != 0
++            || !para.controls.is_empty()
++            // Full reflow owns tab advances, forced breaks and non-body geometry.
++            || !para.tab_extended.is_empty()
++            || para.text.contains(['\t', '\r', '\n'])
++            || para.layout_float_band
++            || para.layout_object_projection
++            || para.layout_cell_grid.is_some()
++            || para.layout_only_fill_lines != 0
++            || para.hwpx_axis_shift != 0
++            || para.stored_text_partition_is_dirty()
++            || para.line_segs[0].text_start != 0
++            || para
++                .line_segs
++                .windows(2)
++                .any(|p| p[0].text_start >= p[1].text_start)
++        {
++            return None;
++        }
++        let start = para.char_offsets.binary_search(&last.text_start).ok()?;
++        if offset < start || para.text.chars().nth(start.checked_sub(1)?) != Some(' ') {
++            return None;
++        }
++        // Preserve word boundaries and avoid assuming equal advances for Latin,
++        // punctuation, tabs or other variable-width replacements.
++        let syllable = |c: char| ('\u{ac00}'..='\u{d7a3}').contains(&c);
++        let mut old = para.text.chars().skip(offset);
++        for new in replacement.chars() {
++            let prev = old.next()?;
++            if prev != new && !(syllable(prev) && syllable(new)) {
++                return None;
++            }
++        }
++        Some(Self {
++            start,
++            prefix_metrics: prefix
++                .iter()
++                .enumerate()
++                .map(|(i, row)| (row.text_start, para.line_space_metric(i)))
++                .collect(),
++        })
++    }
++
++    pub(crate) fn refill(
++        mut self,
++        para: &mut Paragraph,
++        area: &ParagraphBox,
++        styles: &ResolvedStyleSet,
++        dpi: f64,
++    ) -> bool {
++        let Some((last, prefix)) = para.line_segs.split_last() else {
++            return false;
++        };
++        let bounds = area.effective();
++        if !area.is_usable()
++            || prefix.len() != self.prefix_metrics.len()
++            || para.line_segs.iter().any(|row| {
++                row.column_start != bounds.start || row.segment_width != area.width_hwp()
++            })
++        {
++            return false;
++        }
++        let mut frame = area.frame(last.vertical_pos);
++        let Some(mut rows) = layout_paragraph_in_frame_impl(
++            para,
++            &mut frame,
++            styles,
++            dpi,
++            true,
++            self.start,
++            FramePurpose::Body,
++        ) else {
++            return false;
++        };
++        if rows.len() != 1
++            || rows[0].line_height != last.line_height
++            || rows[0].text_height != last.text_height
++            || rows[0].line_spacing != last.line_spacing
++            || Some(&rows[0].text_start) != para.char_offsets.get(self.start)
++        {
++            return false;
++        }
++        let mut lines = std::mem::take(&mut para.line_segs);
++        lines.pop();
++        lines.append(&mut rows);
++        self.prefix_metrics.extend(frame.project_space_metrics());
++        para.replace_line_segs_with_space_metrics(lines, self.prefix_metrics);
++        true
++    }
++}
++
+ /// "한 줄로 입력" 문단의 줄 채움 폭. 어떤 글도 넘지 않을 만큼 크고 HWPUNIT 환산에서 넘치지 않는다.
+ const UNBROKEN_LINE_WIDTH_PX: f64 = 1.0e6;
+ 

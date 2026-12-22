@@ -1,0 +1,33 @@
+[package]
+name = "teams-service"
+description = "Teams chats, channels and calendar over JSON lines on stdin and stdout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "crafthub-teams"
+path = "src/main.rs"
+
+[dependencies]
+ammonia = "4"
+anyhow.workspace = true
+base64.workspace = true
+chatsvc = { path = "../../vendor/rusty-teams/crates/chatsvc" }
+chrono.workspace = true
+directories = "6"
+graph = { path = "../../vendor/rusty-teams/crates/graph" }
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+session = { path = "../../vendor/rusty-teams/crates/session" }
+store = { path = "../../vendor/rusty-teams/crates/store" }
+teams-core = { path = "../../vendor/rusty-teams/crates/core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+webview = { path = "../../vendor/rusty-teams/crates/webview" }

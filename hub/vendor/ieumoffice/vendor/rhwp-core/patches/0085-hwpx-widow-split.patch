@@ -1,0 +1,128 @@
+diff --git a/src/renderer/typeset/paragraph.rs b/src/renderer/typeset/paragraph.rs
+index 6dd8d5e..5eccd9a 100644
+--- a/src/renderer/typeset/paragraph.rs
++++ b/src/renderer/typeset/paragraph.rs
+@@ -446,6 +446,29 @@ pub(super) fn place_split_paragraph_with_storage<S: crate::storage::Storage>(
+             }
+         }
+         let avail_for_lines = fragment_avail;
++        let honor_widow_orphan = cursor_line == 0
++            && fragment_forced_break_line.is_none()
++            && st.profile.hwpx_container()
++            && st.profile.hwpx_stored_layout()
++            && !st.profile.hwp5_origin_hwpx()
++            && st.col_count == 1
++            && st.current_footnote_height == 0.0
++            && !st.current_endnote_flow
++            && !fmt.stored_ladder_is_filler
++            && styles
++                .para_styles
++                .get(para.para_shape_id as usize)
++                .is_some_and(|style| {
++                    style.widow_orphan && !style.keep_lines && !style.page_break_before
++                });
++        let widow_cut =
++            split::hwpx_widow_cut(para, line_count, boundary.end_line, honor_widow_orphan);
++        if let Some(cut) = widow_cut.filter(|&cut| {
++            fmt.line_content_height(cut..line_count, 0.0) <= base_available - safety.continuation
++        }) {
++            boundary.end_line = cut;
++            boundary.cumulative = fmt.line_advances_sum(cursor_line..cut);
++        }
+         let split::SplitBoundary {
+             end_line,
+             cumulative,
+diff --git a/src/renderer/typeset/paragraph/split.rs b/src/renderer/typeset/paragraph/split.rs
+index dcee19d..a411a95 100644
+--- a/src/renderer/typeset/paragraph/split.rs
++++ b/src/renderer/typeset/paragraph/split.rs
+@@ -13,6 +13,37 @@ pub(in crate::renderer::typeset) struct SplitBoundary {
+     pub cumulative: f64,
+ }
+ 
++/// A reset on the penultimate line corroborates a widow break even if the
++/// paragraph began well above the usual page-tail threshold. Never create a
++/// split from the stored positions alone or leave a single line on either side.
++pub(super) fn hwpx_widow_cut(
++    para: &Paragraph,
++    line_count: usize,
++    fitted: usize,
++    widow_orphan: bool,
++) -> Option<usize> {
++    if !widow_orphan
++        || line_count < 4
++        || fitted != line_count - 1
++        || para.line_segs.len() != line_count
++        || !para.controls.is_empty()
++        || !super::para_has_visible_text(para)
++    {
++        return None;
++    }
++    let cut = line_count - 2;
++    let before = &para.line_segs[cut - 1];
++    let first = &para.line_segs[cut];
++    let last = &para.line_segs[cut + 1];
++    (before.vertical_pos > 0
++        && first.vertical_pos == 0
++        && last.vertical_pos > 0
++        && !last.is_first_line_of_page()
++        && before.text_start < first.text_start
++        && first.text_start < last.text_start)
++        .then_some(cut)
++}
++
+ /// 기존 최소 진행 → 다음 표 앵커 → 저장 되감김 순서를 보존한다.
+ /// 가용 줄 예산과 각주 미차감 본문 높이는 서로 다른 축이므로 합치지 않는다.
+ pub(in crate::renderer::typeset) fn refine_split_boundary(
+@@ -184,3 +215,51 @@ pub(in crate::renderer::typeset) fn refine_split_boundary(
+         cumulative,
+     }
+ }
++
++#[cfg(test)]
++mod widow_tests {
++    use super::*;
++    use crate::model::paragraph::LineSeg;
++
++    fn paragraph(positions: &[i32]) -> Paragraph {
++        let mut para = Paragraph::default();
++        para.text = "a".repeat(positions.len());
++        para.line_segs = positions
++            .iter()
++            .enumerate()
++            .map(|(i, &vertical_pos)| LineSeg {
++                text_start: i as u32,
++                vertical_pos,
++                line_height: 1000,
++                tag: LineSeg::TAG_SINGLE_SEGMENT_LINE,
++                ..LineSeg::default()
++            })
++            .collect();
++        para
++    }
++
++    #[test]
++    fn hwpx_widow_break_preserves_a_confirmed_two_line_tail() {
++        let mut para = paragraph(&[4000, 5000, 6000, 0, 1000]);
++        assert_eq!(hwpx_widow_cut(&para, 5, 4, true), Some(3));
++        for line in &mut para.line_segs {
++            line.tag |= LineSeg::TAG_IMPLEMENTATION_PROPERTY;
++        }
++        assert_eq!(hwpx_widow_cut(&para, 5, 4, true), Some(3));
++        assert_eq!(hwpx_widow_cut(&para, 5, 4, false), None);
++        assert_eq!(hwpx_widow_cut(&para, 5, 5, true), None);
++        assert_eq!(hwpx_widow_cut(&para, 5, 3, true), None);
++        assert_eq!(hwpx_widow_cut(&para, 4, 3, true), None);
++    }
++
++    #[test]
++    fn hwpx_widow_break_requires_a_real_pair_and_keeps_two_lines_before_it() {
++        let short = paragraph(&[6000, 0, 1000]);
++        assert_eq!(hwpx_widow_cut(&short, 3, 2, true), None);
++        let mut para = paragraph(&[5000, 6000, 7000, 8000]);
++        assert_eq!(hwpx_widow_cut(&para, 4, 3, true), None);
++        para.line_segs[2].vertical_pos = 0;
++        para.line_segs[3].tag |= LineSeg::TAG_FIRST_LINE_OF_PAGE;
++        assert_eq!(hwpx_widow_cut(&para, 4, 3, true), None);
++    }
++}

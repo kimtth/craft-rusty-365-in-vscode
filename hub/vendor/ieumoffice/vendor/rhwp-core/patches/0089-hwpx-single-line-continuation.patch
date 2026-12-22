@@ -1,0 +1,328 @@
+diff --git a/src/document_core/commands/text_editing.rs b/src/document_core/commands/text_editing.rs
+index 9c6f511..ba14e33 100644
+--- a/src/document_core/commands/text_editing.rs
++++ b/src/document_core/commands/text_editing.rs
+@@ -26,7 +26,7 @@ use crate::renderer::pagination::PageItem;
+ use crate::renderer::style_resolver::ResolvedStyleSet;
+ 
+ mod stored_vertical_frame;
+-use stored_vertical_frame::{StoredVerticalFrame, WidowContinuation};
++use stored_vertical_frame::{StoredPageContinuation, StoredVerticalFrame};
+ 
+ /// 복사와 같은 경계로 지울 개체를 먼저 검증하여 실패 시 원문을 지킨다.
+ fn boundary_controls_to_delete(
+@@ -2098,19 +2098,40 @@ impl DocumentCore {
+             && !profile.hwp5_origin_hwpx()
+             && !profile.hwp3_layout()
+             && layout.column_areas.len() == 1
+-            && para_style.is_some_and(|style| {
+-                style.widow_orphan && !style.keep_lines && !style.page_break_before
+-            }) {
+-            WidowContinuation::capture(
+-                para,
+-                crate::renderer::px_to_hwpunit(layout.body_area.height, self.dpi),
+-            )
++        {
++            para_style
++                .filter(|style| !style.keep_lines && !style.page_break_before)
++                .and_then(|style| {
++                    let frame = StoredPageContinuation::capture(
++                        para,
++                        crate::renderer::px_to_hwpunit(layout.body_area.height, self.dpi),
++                        style.widow_orphan,
++                    )?;
++                    // A later shift of the whole paragraph would also shift the
++                    // recovered page origin. Only trust a stable body position.
++                    if !style.widow_orphan && para_idx > 0 {
++                        let prev = &section.paragraphs[para_idx - 1];
++                        let end = crate::renderer::composer::paragraph_flow_end(prev)?;
++                        let prev_style =
++                            self.styles.para_styles.get(prev.para_shape_id as usize)?;
++                        let gap = crate::renderer::px_to_hwpunit(
++                            prev_style.spacing_after + style.spacing_before,
++                            self.dpi,
++                        );
++                        let first = para.line_segs[0].vertical_pos;
++                        if first >= end && first != end.saturating_add(gap) {
++                            return None;
++                        }
++                    }
++                    Some(frame)
++                })
+         } else {
+             None
+         };
+         let area = ParagraphBox::body_for_style(column_width, para_style, self.dpi);
+         let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
+         if continuation.is_none()
++            || !para_style.is_some_and(|style| style.widow_orphan)
+             || !tail.is_some_and(|edit| edit.refill(para, &area, &self.styles, self.dpi))
+         {
+             reflow_line_segs(para, area, &self.styles, self.dpi);
+diff --git a/src/document_core/commands/text_editing/stored_vertical_frame.rs b/src/document_core/commands/text_editing/stored_vertical_frame.rs
+index e226a32..31e9630 100644
+--- a/src/document_core/commands/text_editing/stored_vertical_frame.rs
++++ b/src/document_core/commands/text_editing/stored_vertical_frame.rs
+@@ -2,76 +2,135 @@
+ 
+ use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
+ 
+-/// A plain paragraph that sent its last two rows to the next page to avoid a
+-/// widow. Reflow replaces text boundaries, but an unchanged vertical grid
+-/// still needs the page origin before the following paragraph is positioned.
+-pub(super) struct WidowContinuation {
+-    count: usize,
++/// For ordinary flow the first line that does not fit starts a new page.
++/// Widow control can move the previous line too, but only on the saved grid.
++pub(super) struct StoredPageContinuation {
++    restart: usize,
+     first: i32,
+     height: i32,
+     spacing: i32,
++    flow: Option<PlainFlow>,
+ }
+ 
+-impl WidowContinuation {
+-    pub(super) fn capture(para: &Paragraph, body_height: i32) -> Option<Self> {
++struct PlainFlow {
++    width: i32,
++    column_start: i32,
++    max_rows: usize,
++}
++
++impl StoredPageContinuation {
++    pub(super) fn capture(para: &Paragraph, body_height: i32, widow_orphan: bool) -> Option<Self> {
+         let rows = &para.line_segs;
+         let count = rows.len();
+-        if count < 4
+-            || rows[count - 2].vertical_pos != 0
+-            || rows[count - 1].is_first_line_of_page()
++        if count < 2
+             || para.column_type != ColumnBreakType::None
+             || !para.controls.is_empty()
+             || para.cell_format_vpos_dirty
+-            || para
+-                .source_line_seg_vertical_pos
+-                .as_ref()
+-                .is_some_and(|source| {
+-                    source
+-                        .iter()
+-                        .copied()
+-                        .ne(rows.iter().map(|row| row.vertical_pos))
+-                })
+         {
+             return None;
+         }
++        let first = &rows[0];
++        if first.vertical_pos < 0 || first.line_height <= 0 || first.line_spacing < 0 {
++            return None;
++        }
++        let step = i64::from(first.line_height) + i64::from(first.line_spacing);
++        let room = i64::from(body_height) - i64::from(first.line_height);
++        if room < i64::from(first.vertical_pos) {
++            return None;
++        }
++        // Derive the cut from the body height. A stale zero alone cannot
++        // justify reusing a break after the available height changed.
++        let fit = ((room - i64::from(first.vertical_pos)) / step + 1) as usize;
++        let (restart, flow) = if widow_orphan {
++            if count < 4 || fit != count - 1 || rows[count - 1].is_first_line_of_page() {
++                return None;
++            }
++            (count - 2, None)
++        } else {
++            if fit >= count
++                || rows[fit].vertical_pos != 0
++                || first.segment_width <= 0
++                || !para.tab_extended.is_empty()
++                || para.text.contains([
++                    '\t', '\r', '\n', '\u{000b}', '\u{000c}', '\u{2028}', '\u{2029}',
++                ])
++                || para.layout_float_band
++                || para.layout_object_projection
++                || para.layout_cell_grid.is_some()
++                || para.layout_only_fill_lines != 0
++                || para.hwpx_axis_shift != 0
++            {
++                return None;
++            }
++            (
++                fit,
++                Some(PlainFlow {
++                    width: first.segment_width,
++                    column_start: first.column_start,
++                    max_rows: (room / step + 1) as usize,
++                }),
++            )
++        };
+         let frame = Self {
+-            count,
+-            first: rows[0].vertical_pos,
+-            height: rows[0].line_height,
+-            spacing: rows[0].line_spacing,
++            restart,
++            first: first.vertical_pos,
++            height: first.line_height,
++            spacing: first.line_spacing,
++            flow,
+         };
+-        if frame.first < 0 || frame.height <= 0 || frame.spacing < 0 || !frame.matches(rows, true) {
++        if para
++            .source_line_seg_vertical_pos
++            .as_ref()
++            .is_some_and(|source| {
++                source
++                    .iter()
++                    .copied()
++                    .ne(rows.iter().map(|row| row.vertical_pos))
++            })
++            || !frame.matches(rows, true)
++        {
+             return None;
+         }
+-        let step = i64::from(frame.height) + i64::from(frame.spacing);
+-        let penultimate_bottom =
+-            i64::from(rows[count - 3].vertical_pos) + step + i64::from(frame.height);
+-        (penultimate_bottom <= i64::from(body_height)
+-            && penultimate_bottom + step > i64::from(body_height))
+-        .then_some(frame)
++        Some(frame)
+     }
+ 
+     fn matches(&self, rows: &[LineSeg], continued: bool) -> bool {
++        let Some(tail) = rows.len().checked_sub(self.restart) else {
++            return false;
++        };
++        match &self.flow {
++            Some(flow) if tail == 0 || tail > flow.max_rows => return false,
++            None if tail != 2 => return false,
++            _ => {}
++        }
+         let mut expected = i64::from(self.first);
+-        rows.len() == self.count
+-            && rows.iter().enumerate().all(|(index, row)| {
+-                if continued && index == self.count - 2 {
+-                    expected = 0;
+-                }
+-                let same = i64::from(row.vertical_pos) == expected
+-                    && row.line_height == self.height
+-                    && row.text_height == self.height
+-                    && row.line_spacing == self.spacing
+-                    && row.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0;
+-                expected += i64::from(self.height) + i64::from(self.spacing);
+-                same
+-            })
++        rows.iter().enumerate().all(|(index, row)| {
++            if continued && index == self.restart {
++                expected = 0;
++            }
++            let same = i64::from(row.vertical_pos) == expected
++                && row.line_height == self.height
++                && row.text_height == self.height
++                && row.line_spacing == self.spacing
++                && row.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
++                && self.flow.as_ref().is_none_or(|flow| {
++                    row.segment_width == flow.width
++                        && row.column_start == flow.column_start
++                        && !row.is_first_line_of_page()
++                        && !row.is_first_line_of_column()
++                });
++            expected += i64::from(self.height) + i64::from(self.spacing);
++            same
++        })
+     }
+ 
+     pub(super) fn apply(&self, para: &mut Paragraph) {
+         if self.matches(&para.line_segs, false) {
+-            para.line_segs[self.count - 2].vertical_pos = 0;
+-            para.line_segs[self.count - 1].vertical_pos = self.height + self.spacing;
++            let rows = &mut para.line_segs[self.restart..];
++            let origin = rows[0].vertical_pos;
++            for row in rows {
++                row.vertical_pos -= origin;
++            }
+         }
+     }
+ }
+@@ -132,6 +191,7 @@ mod tests {
+                 vertical_pos,
+                 line_height: 1000,
+                 text_height: 1000,
++                segment_width: 42520,
+                 line_spacing: 1000,
+                 tag: LineSeg::TAG_SINGLE_SEGMENT_LINE,
+                 ..Default::default()
+@@ -145,7 +205,7 @@ mod tests {
+         paragraphs[0].line_segs = rows(&[1200, 3200, 5200, 0, 2000]);
+         paragraphs[1].line_segs = rows(&[4000, 6000]);
+         let old_end = paragraph_flow_end(&paragraphs[0]);
+-        let frame = WidowContinuation::capture(&paragraphs[0], 9250).unwrap();
++        let frame = StoredPageContinuation::capture(&paragraphs[0], 9250, true).unwrap();
+         paragraphs[0].line_segs = rows(&[1200, 3200, 5200, 7200, 9200]);
+         paragraphs[0].line_segs[4].text_start += 1;
+         frame.apply(&mut paragraphs[0]);
+@@ -164,15 +224,60 @@ mod tests {
+         assert_eq!(paragraphs[1].line_segs, rows(&[4000, 6000]));
+     }
+ 
++    #[test]
++    fn single_line_restart_needs_a_real_overflow_and_the_same_grid() {
++        let mut para = Paragraph::default();
++        para.line_segs = rows(&[1200, 3200, 5200, 7200, 0]);
++        let frame = StoredPageContinuation::capture(&para, 9250, false).unwrap();
++        assert!(StoredPageContinuation::capture(&para, 9250, true).is_none());
++        assert!(StoredPageContinuation::capture(&para, 8199, false).is_none());
++        assert!(StoredPageContinuation::capture(&para, 10200, false).is_none());
++        para.line_segs = rows(&[1200, 3200, 5200, 7200, 9200]);
++        frame.apply(&mut para);
++        assert_eq!(para.line_segs, rows(&[1200, 3200, 5200, 7200, 0]));
++        para.line_segs = rows(&[1200, 3200, 5200, 7200, 9200, 11200, 13200]);
++        frame.apply(&mut para);
++        assert_eq!(
++            para.line_segs,
++            rows(&[1200, 3200, 5200, 7200, 0, 2000, 4000])
++        );
++        assert_eq!(paragraph_flow_end(&para), Some(6000));
++        let grown = StoredPageContinuation::capture(&para, 9250, false).unwrap();
++        para.line_segs = rows(&[1200, 3200, 5200, 7200, 9200]);
++        grown.apply(&mut para);
++        assert_eq!(paragraph_flow_end(&para), Some(2000));
++    }
++
++    #[test]
++    fn plain_flow_rejects_inconsistent_geometry_and_a_second_page_break() {
++        let mut para = Paragraph::default();
++        para.line_segs = rows(&[1200, 3200, 5200, 7200, 0]);
++        let frame = StoredPageContinuation::capture(&para, 9250, false).unwrap();
++        para.line_segs = rows(&[1200, 3200, 5200, 7200, 9200, 11200]);
++        para.line_segs[5].segment_width -= 1;
++        frame.apply(&mut para);
++        assert_eq!(para.line_segs[4].vertical_pos, 9200);
++        para.line_segs = rows(&[
++            1200, 3200, 5200, 7200, 9200, 11200, 13200, 15200, 17200, 19200,
++        ]);
++        frame.apply(&mut para);
++        assert_eq!(para.line_segs[4].vertical_pos, 9200);
++        para.line_segs = rows(&[1200, 3200, 5200, 7200, 0, 2000, 0]);
++        assert!(StoredPageContinuation::capture(&para, 9250, false).is_none());
++        para.line_segs = rows(&[1200, 3200, 5200, 7200, 0]);
++        para.text = "a\tb".into();
++        assert!(StoredPageContinuation::capture(&para, 9250, false).is_none());
++    }
++
+     #[test]
+     fn body_widow_reflow_does_not_reuse_changed_or_synthetic_rows() {
+         let mut para = Paragraph::default();
+         para.line_segs = rows(&[1200, 3200, 5200, 0, 2000]);
+-        let frame = WidowContinuation::capture(&para, 9250).unwrap();
+-        assert!(WidowContinuation::capture(&para, 8000).is_none());
+-        assert!(WidowContinuation::capture(&para, 11000).is_none());
++        let frame = StoredPageContinuation::capture(&para, 9250, true).unwrap();
++        assert!(StoredPageContinuation::capture(&para, 8000, true).is_none());
++        assert!(StoredPageContinuation::capture(&para, 11000, true).is_none());
+         para.line_segs[1].tag |= LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+-        assert!(WidowContinuation::capture(&para, 9250).is_none());
++        assert!(StoredPageContinuation::capture(&para, 9250, true).is_none());
+         para.line_segs = rows(&[1200, 3200, 5200, 7200]);
+         frame.apply(&mut para);
+         assert_eq!(para.line_segs[3].vertical_pos, 7200);

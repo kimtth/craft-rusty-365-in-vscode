@@ -1,0 +1,444 @@
+From d3f6c4141a69c94c66de4fe8c2296bd31d2c5619 Mon Sep 17 00:00:00 2001
+From: ieum <ieum@local>
+Date: Sun, 6 Dec 2026 16:09:55 +0900
+Subject: [PATCH] perf(web-canvas): avoid redundant font/measure/transform
+ calls per glyph
+
+---
+ src/renderer/glyph_fit.rs  |  92 ++++++++++++++++
+ src/renderer/web_canvas.rs | 219 +++++++++++++++++++++++++++----------
+ 2 files changed, 251 insertions(+), 60 deletions(-)
+
+diff --git a/src/renderer/glyph_fit.rs b/src/renderer/glyph_fit.rs
+index 4857d94772..db8c8f6f75 100644
+--- a/src/renderer/glyph_fit.rs
++++ b/src/renderer/glyph_fit.rs
+@@ -267,3 +267,95 @@ pub(crate) fn canvas_cluster_fit(
+     }
+     None
+ }
++
++/// Fast pre-check for [`canvas_cluster_fit`] that avoids `CanvasRenderingContext2D::measureText`
++/// when `canvas_cluster_fit` is guaranteed to return `None` regardless of measured glyph metrics.
++pub(crate) fn canvas_cluster_fit_needs_measurement(
++    style: &TextStyle,
++    cluster: &str,
++    layout_cluster_advance: f64,
++) -> bool {
++    if !(layout_cluster_advance.is_finite() && layout_cluster_advance > 0.0) {
++        return false;
++    }
++    if style.source_font_is_hft {
++        return true;
++    }
++    if matches!(cluster, "\u{2218}" | "\u{2219}") {
++        return true;
++    }
++    if !style.fixed_glyph_advances && style.preserve_glyph_ink {
++        return false;
++    }
++    if style.letter_spacing < 0.0 {
++        return false;
++    }
++    style
++        .glyph_fit_advance(layout_cluster_advance)
++        .is_some_and(|advance| advance * style.script_advance_scale() > 0.0)
++}
++
++/// Returns whether a positioned glyph can be painted directly with `fillText(x, y)`
++/// without `save`/`translate`/`scale`/`restore` or transform queries.
++pub(crate) fn can_direct_fill_positioned_glyph(
++    scale_x: f64,
++    synthetic_italic: bool,
++    needs_hft_outline: bool,
++    needs_faux_bold: bool,
++    has_text_paint: bool,
++) -> bool {
++    (scale_x - 1.0).abs() <= 1e-6
++        && !synthetic_italic
++        && !needs_hft_outline
++        && !needs_faux_bold
++        && !has_text_paint
++}
++
++#[cfg(test)]
++mod fast_path_tests {
++    use super::{
++        can_direct_fill_positioned_glyph, canvas_cluster_fit, canvas_cluster_fit_needs_measurement,
++    };
++    use crate::renderer::TextStyle;
++
++    #[test]
++    fn negative_letter_spacing_skips_measurement_for_ordinary_clusters() {
++        let mut style = TextStyle::default();
++        style.letter_spacing = -1.0;
++        assert!(!canvas_cluster_fit_needs_measurement(&style, "가", 12.0));
++        assert_eq!(
++            canvas_cluster_fit(&style, "가", 12.0, 15.0, Some(15.0), false),
++            None
++        );
++        // Special math bullets still allow measurement under negative tracking.
++        assert!(canvas_cluster_fit_needs_measurement(&style, "\u{2219}", 12.0));
++    }
++
++    #[test]
++    fn preserve_glyph_ink_skips_measurement_for_ordinary_clusters() {
++        let mut style = TextStyle::default();
++        style.preserve_glyph_ink = true;
++        assert!(!canvas_cluster_fit_needs_measurement(&style, "A", 10.0));
++        assert_eq!(
++            canvas_cluster_fit(&style, "A", 10.0, 14.0, Some(14.0), true),
++            None
++        );
++    }
++
++    #[test]
++    fn ordinary_zero_tracking_cluster_keeps_measurement_enabled() {
++        let style = TextStyle::default();
++        assert!(canvas_cluster_fit_needs_measurement(&style, "가", 12.0));
++        assert!(!canvas_cluster_fit_needs_measurement(&style, "가", 0.0));
++    }
++
++    #[test]
++    fn direct_fill_requires_unit_scale_and_no_extra_paint_passes() {
++        assert!(can_direct_fill_positioned_glyph(1.0, false, false, false, false));
++        assert!(!can_direct_fill_positioned_glyph(0.95, false, false, false, false));
++        assert!(!can_direct_fill_positioned_glyph(1.0, true, false, false, false));
++        assert!(!can_direct_fill_positioned_glyph(1.0, false, true, false, false));
++        assert!(!can_direct_fill_positioned_glyph(1.0, false, false, true, false));
++        assert!(!can_direct_fill_positioned_glyph(1.0, false, false, false, true));
++    }
++}
+diff --git a/src/renderer/web_canvas.rs b/src/renderer/web_canvas.rs
+index 3d7ec4e1e2..37199d756f 100644
+--- a/src/renderer/web_canvas.rs
++++ b/src/renderer/web_canvas.rs
+@@ -469,6 +469,8 @@ pub struct WebCanvasRenderer {
+     strict_glyph_outline_replay: bool,
+     outline_replay: outline_selection::OutlineReplay,
+     outline_replay_failed: bool,
++    /// Per-page cache of `(width, ink_width)` keyed by active CSS font descriptor and glyph text.
++    text_measure_cache: std::collections::HashMap<String, std::collections::HashMap<String, (f64, f64)>>,
+ }
+ 
+ #[cfg(target_arch = "wasm32")]
+@@ -510,6 +512,7 @@ impl WebCanvasRenderer {
+             strict_glyph_outline_replay: false,
+             outline_replay: outline_selection::OutlineReplay::default(),
+             outline_replay_failed: false,
++            text_measure_cache: std::collections::HashMap::new(),
+         })
+     }
+ 
+@@ -2696,6 +2699,7 @@ impl LayerRenderer for WebCanvasRenderer {
+ #[cfg(target_arch = "wasm32")]
+ impl Renderer for WebCanvasRenderer {
+     fn begin_page(&mut self, width: f64, height: f64) {
++        self.text_measure_cache.clear();
+         self.width = width;
+         self.height = height;
+         if self.partial_clip.is_some() {
+@@ -2859,6 +2863,16 @@ impl Renderer for WebCanvasRenderer {
+             } else {
+                 // 기본 렌더링 (효과 없음)
+                 self.ctx.set_fill_style_str(&color_to_css(style.color));
++                let mut active_font: Option<String> = Some(font.to_owned());
++                let has_faux_bold_stroke =
++                    super::faux_bold_stroke_width(style, font_size).is_some();
++                let needs_faux_bold = has_faux_bold_stroke
++                    || (style.bold
++                        && self.render_profile == crate::paint::RenderProfile::Print
++                        && self.hft_outline_fonts.is_some());
++                let needs_hft_outline =
++                    self.hft_outline_enabled && self.hft_outline_fonts.is_some();
++                let has_text_paint = style.text_paint.is_some();
+                 for (char_idx, cluster_str) in clusters.iter() {
+                     let painted = visual_positions
+                         .as_ref()
+@@ -2902,14 +2916,23 @@ impl Renderer for WebCanvasRenderer {
+                         .source_glyph(cluster_str, style)
+                         .map(|ch| ch.to_string());
+                     let glyph_text = source_glyph.as_deref().unwrap_or(cluster_str);
+-                    if source_glyph.is_none() && super::contains_old_hangul_jamo(glyph_text) {
+-                        self.ctx.set_font(old_hangul_font);
+-                    } else if let Some(descriptor) =
++                    let use_old_hangul_font =
++                        source_glyph.is_none() && super::contains_old_hangul_jamo(glyph_text);
++                    let supplier_descriptor = if use_old_hangul_font {
++                        None
++                    } else {
+                         super::measured_glyph_supplier::canvas_descriptor(style, glyph_text)
+-                    {
+-                        self.ctx.set_font(&descriptor);
++                    };
++                    let target_font: &str = if use_old_hangul_font {
++                        old_hangul_font
++                    } else if let Some(ref descriptor) = supplier_descriptor {
++                        descriptor.as_str()
+                     } else {
+-                        self.ctx.set_font(font);
++                        font
++                    };
++                    if active_font.as_deref() != Some(target_font) {
++                        self.ctx.set_font(target_font);
++                        active_font = Some(target_font.to_owned());
+                     }
+                     let measured_descriptor =
+                         super::supplemental_metrics::canvas_measured_descriptor(style, glyph_text);
+@@ -2917,9 +2940,14 @@ impl Renderer for WebCanvasRenderer {
+                         self.metric_descriptor_mismatch.set(true);
+                     }
+                     // 측정의 source face/전진을 확인한 뒤 glyph의 잉크 합성만 결정한다.
+-                    let synthetic_italic = !(source_glyph.is_none()
+-                        && super::contains_old_hangul_jamo(glyph_text))
+-                        && self.prepare_italic_font(glyph_text, style, font_size);
++                    let synthetic_italic = if !use_old_hangul_font && style.italic {
++                        if self.hft_outline_fonts.is_some() {
++                            active_font = None;
++                        }
++                        self.prepare_italic_font(glyph_text, style, font_size)
++                    } else {
++                        false
++                    };
+                     // XML/HTML 무효 제어문자 건너뜀 (SVG의 escape_xml과 동일)
+                     if cluster_str
+                         .starts_with(|c: char| c < '\u{0020}' && !matches!(c, '\t' | '\n' | '\r'))
+@@ -2995,7 +3023,7 @@ impl Renderer for WebCanvasRenderer {
+                             font_size
+                         );
+                         self.ctx.set_font(&fallback_font);
+-                        if style.text_paint.is_some() {
++                        if has_text_paint {
+                             Self::fill_positioned_text(
+                                 &self.ctx,
+                                 cluster_str,
+@@ -3010,6 +3038,7 @@ impl Renderer for WebCanvasRenderer {
+                         }
+                         self.ctx.restore();
+                         self.ctx.set_font(font); // 원래 폰트 복원
++                        active_font = Some(font.to_owned());
+                         continue;
+                     }
+ 
+@@ -3036,11 +3065,14 @@ impl Renderer for WebCanvasRenderer {
+                         let advance = char_positions.get(end).copied().unwrap_or(0.0)
+                             - char_positions[*char_idx];
+                         let glyph_width = self
+-                            .ctx
+-                            .measure_text(cluster_str)
+-                            .map_or(0.0, |metrics| metrics.width());
++                            .measure_glyph_cached(active_font.as_deref(), cluster_str)
++                            .map_or(0.0, |(width, _)| width);
+                         let scale = super::halfwidth_punct_paint_scale(advance, glyph_width);
+-                        let stroke_space = self.ctx.get_transform().ok();
++                        let stroke_space = if needs_faux_bold {
++                            self.ctx.get_transform().ok()
++                        } else {
++                            None
++                        };
+                         self.ctx.save();
+                         self.ctx.translate(char_x, y).unwrap_or(());
+                         self.ctx.scale(scale, 1.0).unwrap_or(());
+@@ -3078,48 +3110,68 @@ impl Renderer for WebCanvasRenderer {
+                         // 문맥 shaping의 내부 전진·결합은 브라우저가 결정한다.
+                         // 저장 원점은 유지하며 낱글자 폭의 합으로 다시 압축하지 않는다.
+                         let contextual = contextual_text::is_contextual(cluster_str);
+-                        let fit = if measured_descriptor.is_some() || contextual {
++                        let fit = if measured_descriptor.is_some()
++                            || contextual
++                            || !super::glyph_fit::canvas_cluster_fit_needs_measurement(
++                                style,
++                                cluster_str,
++                                cluster_advance,
++                            ) {
+                             None
+-                        } else if cluster_advance > 0.0 {
+-                            self.ctx.measure_text(glyph_text).ok().and_then(|metrics| {
+-                                let ink_width = metrics.actual_bounding_box_left()
+-                                    + metrics.actual_bounding_box_right();
+-                                super::canvas_cluster_fit(
+-                                    style,
+-                                    cluster_str,
+-                                    cluster_advance,
+-                                    metrics.width() * ratio,
+-                                    Some(ink_width * ratio),
+-                                    pin_ascii_advance,
+-                                )
+-                            })
+                         } else {
+-                            None
++                            self.measure_glyph_cached(active_font.as_deref(), glyph_text)
++                                .and_then(|(width, ink_width)| {
++                                    super::canvas_cluster_fit(
++                                        style,
++                                        cluster_str,
++                                        cluster_advance,
++                                        width * ratio,
++                                        Some(ink_width * ratio),
++                                        pin_ascii_advance,
++                                    )
++                                })
+                         };
+                         let (fit_scale, fit_dx) = fit.unwrap_or((1.0, 0.0));
+-
+-                        // 합성 굵기의 stroke는 장평·맞춤·기울임 전 공간의 등방 선 굵기다.
+-                        let stroke_space = self.ctx.get_transform().ok();
+-                        self.ctx.save();
+-                        self.ctx.translate(char_x + fit_dx, y).unwrap_or(());
+-                        self.ctx.scale(ratio * fit_scale, 1.0).unwrap_or(());
+-                        self.apply_synthetic_italic(synthetic_italic);
+-                        let painted = self.draw_hft_outline(glyph_text, style, font_size)
+-                            || stroke_space.as_ref().is_some_and(|space| {
+-                                self.draw_faux_bold_outline(glyph_text, style, font_size, space)
+-                            });
+-                        if !painted {
+-                            Self::fill_positioned_text(
+-                                &self.ctx,
+-                                glyph_text,
+-                                0.0,
+-                                0.0,
+-                                style,
+-                                font_size,
+-                                self.print_stroke_adjustment,
+-                            );
++                        let scale_x = ratio * fit_scale;
++
++                        if super::glyph_fit::can_direct_fill_positioned_glyph(
++                            scale_x,
++                            synthetic_italic,
++                            needs_hft_outline,
++                            needs_faux_bold,
++                            has_text_paint,
++                        ) {
++                            let _ = self.ctx.fill_text(glyph_text, char_x + fit_dx, y);
++                        } else {
++                            // 합성 굵기의 stroke는 장평·맞춤·기울임 전 공간의 등방 선 굵기다.
++                            let stroke_space = if needs_faux_bold {
++                                self.ctx.get_transform().ok()
++                            } else {
++                                None
++                            };
++                            self.ctx.save();
++                            self.ctx.translate(char_x + fit_dx, y).unwrap_or(());
++                            if (scale_x - 1.0).abs() > 1e-6 {
++                                self.ctx.scale(scale_x, 1.0).unwrap_or(());
++                            }
++                            self.apply_synthetic_italic(synthetic_italic);
++                            let painted = self.draw_hft_outline(glyph_text, style, font_size)
++                                || stroke_space.as_ref().is_some_and(|space| {
++                                    self.draw_faux_bold_outline(glyph_text, style, font_size, space)
++                                });
++                            if !painted {
++                                Self::fill_positioned_text(
++                                    &self.ctx,
++                                    glyph_text,
++                                    0.0,
++                                    0.0,
++                                    style,
++                                    font_size,
++                                    self.print_stroke_adjustment,
++                                );
++                            }
++                            self.ctx.restore();
+                         }
+-                        self.ctx.restore();
+                     }
+                 }
+             }
+@@ -3720,6 +3772,38 @@ impl WebCanvasRenderer {
+         self.draw_image(data, dx, dy, dw, dh);
+     }
+ 
++    fn measure_glyph_cached(
++        &mut self,
++        active_font: Option<&str>,
++        glyph_text: &str,
++    ) -> Option<(f64, f64)> {
++        if let Some(font_key) = active_font {
++            if let Some(glyphs) = self.text_measure_cache.get(font_key) {
++                if let Some(&measured) = glyphs.get(glyph_text) {
++                    return Some(measured);
++                }
++            }
++        }
++        let metrics = self.ctx.measure_text(glyph_text).ok()?;
++        let measured = (
++            metrics.width(),
++            metrics.actual_bounding_box_left() + metrics.actual_bounding_box_right(),
++        );
++        if let Some(font_key) = active_font {
++            if self.text_measure_cache.contains_key(font_key) || self.text_measure_cache.len() < 64
++            {
++                let glyphs = self
++                    .text_measure_cache
++                    .entry(font_key.to_owned())
++                    .or_default();
++                if glyphs.len() < 512 {
++                    glyphs.insert(glyph_text.to_owned(), measured);
++                }
++            }
++        }
++        Some(measured)
++    }
++
+     fn fill_positioned_text(
+         ctx: &web_sys::CanvasRenderingContext2d,
+         text: &str,
+@@ -3814,6 +3898,7 @@ impl WebCanvasRenderer {
+                     })
+                 });
+             }
++            let mut active_font: Option<String> = None;
+             for (char_idx, cluster_str) in clusters {
+                 let painted = visual_positions
+                     .map(|p| p.mirrored(cluster_str, *char_idx))
+@@ -3829,23 +3914,37 @@ impl WebCanvasRenderer {
+                 }
+                 let source_glyph = self.source_glyph(cs, style).map(|ch| ch.to_string());
+                 let glyph_text = source_glyph.as_deref().unwrap_or(cs);
+-                if source_glyph.is_none() && super::contains_old_hangul_jamo(glyph_text) {
+-                    ctx.set_font(old_hangul_font);
+-                } else if let Some(descriptor) =
++                let use_old_hangul_font =
++                    source_glyph.is_none() && super::contains_old_hangul_jamo(glyph_text);
++                let supplier_descriptor = if use_old_hangul_font {
++                    None
++                } else {
+                     super::measured_glyph_supplier::canvas_descriptor(style, glyph_text)
+-                {
+-                    ctx.set_font(&descriptor);
++                };
++                let target_font: &str = if use_old_hangul_font {
++                    old_hangul_font
++                } else if let Some(ref descriptor) = supplier_descriptor {
++                    descriptor.as_str()
+                 } else {
+-                    ctx.set_font(font);
++                    font
++                };
++                if active_font.as_deref() != Some(target_font) {
++                    ctx.set_font(target_font);
++                    active_font = Some(target_font.to_owned());
+                 }
+                 if super::supplemental_metrics::canvas_measured_descriptor(style, glyph_text)
+                     .is_some_and(|descriptor| descriptor != ctx.font())
+                 {
+                     self.metric_descriptor_mismatch.set(true);
+                 }
+-                let synthetic_italic = !(source_glyph.is_none()
+-                    && super::contains_old_hangul_jamo(glyph_text))
+-                    && self.prepare_italic_font(glyph_text, style, font_size);
++                let synthetic_italic = if !use_old_hangul_font && style.italic {
++                    if self.hft_outline_fonts.is_some() {
++                        active_font = None;
++                    }
++                    self.prepare_italic_font(glyph_text, style, font_size)
++                } else {
++                    false
++                };
+                 if cs.starts_with(|c: char| c < '\u{0020}' && !matches!(c, '\t' | '\n' | '\r')) {
+                     continue;
+                 }
+-- 
+2.52.0.windows.1
+

@@ -1,0 +1,244 @@
+From b53886654e6a6d4e7a5041c626b266c668949823 Mon Sep 17 00:00:00 2001
+From: pblsketch <239486537+pblsketch@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 12:01:21 +0900
+Subject: [PATCH] fix(columns): save the column starts of an edited page as
+ Hangul does (0075)
+
+Hangul measures a body line's vpos from the top of its column: the right column of a
+two-column quiz starts at 0 again. Lines the editor laid out run on from the top of
+the section. While editing they are the engine's own lines and the columns break by
+height; reopened, they read as Hangul's lines, whose multi-column fill leaves out
+each line's trailing spacing and breaks a column at a stored rewind. With no rewind
+the left column took about 160px more than it holds and drew it past its foot.
+
+On the saved copy only, every column that pagination started on a page with more
+than one column gets Hangul's origin (the paragraph's spacing before, or 0 for a
+paragraph carried on), and the lines up to the next column move with it. Columns
+that already rewind, sections that are saved from their original bytes, the first
+column of a zone that starts mid-page (its origin comes from the zone above) and
+HWPX are left as they are.
+---
+ src/document_core/column_starts.rs     | 166 +++++++++++++++++++++++++
+ src/document_core/commands/document.rs |   4 +
+ src/document_core/mod.rs               |   1 +
+ 3 files changed, 171 insertions(+)
+ create mode 100644 src/document_core/column_starts.rs
+
+diff --git a/src/document_core/column_starts.rs b/src/document_core/column_starts.rs
+new file mode 100644
+index 0000000000..244361fe24
+--- /dev/null
++++ b/src/document_core/column_starts.rs
+@@ -0,0 +1,166 @@
++//! 저장 사본의 단 원점: 편집한 다단 쪽의 각 단 첫 줄에서 저장 사다리를 되감는다.
++//!
++//! 한/글은 본문 줄의 세로 위치(vpos)를 단 위쪽에서 잰다. 다단 설정 나누기로 시작한 단 구역의
++//! 첫 문단은 그 문단 위 간격에서, 오른쪽 단의 첫 줄은 0 에서 다시 시작한다(한/글 2024 가 다시
++//! 저장한 형성평가: 1번 문항 1200 = 위 간격 16px, 오른쪽 단 첫 줄 0).
++//!
++//! 편집기가 새로 짠 줄은 구역 처음부터 이어 매긴 사다리다. 편집 중에는 그 줄이 엔진이 만든
++//! 줄이라 조판이 높이로 단을 나누지만, 저장해 다시 열면 한/글이 만든 줄처럼 읽혀 다단의 쪽
++//! 채움(줄 끝 간격을 빼고 세고 저장 되감김에서 단을 나눈다)을 탄다. 되감김이 없으니 단을 넘겨
++//! 담고 그 아래로 넘쳐 그린다. 그래서 저장 사본에서만, 편집 중 쪽 나눔이 단을 시작한 자리마다
++//! 한/글처럼 원점을 적는다. 다음 단 첫 줄(또는 이미 있던 되감김) 앞까지의 줄을 같은 양만큼
++//! 옮겨 단 안의 줄 사이 간격은 그대로 둔다.
++//!
++//! 이미 되감겨 있는 단(한/글이 저장한 문서)은 건드리지 않는다. 이 세션에서 고치거나 만들지 않은
++//! 구역(원본 바이트로 저장되는 구역)과 HWPX 는 대상이 아니다. 단이 하나인 쪽은 조판이 저장 되감김 없이도 높이로 쪽을 나누므로
++//! 두지 않는다(그 쪽의 쪽 원점은 `write_page_starts` 가 맡는다).
++
++use crate::document_core::DocumentCore;
++use crate::model::document::Document;
++use crate::model::paragraph::Paragraph;
++use crate::renderer::pagination::{ColumnContent, PageItem};
++use crate::renderer::px_to_hwpunit;
++
++/// 저장 사본에서 되감을 단 첫 줄: (구역, 문단, 줄, 적을 vpos).
++pub(crate) type ColumnStart = (usize, usize, usize, i32);
++
++impl DocumentCore {
++    /// 편집 중 쪽 나눔이 단을 시작했는데 저장 사다리는 앞 줄에 이어 있는 자리.
++    pub(crate) fn unrewound_column_starts(&self) -> Vec<ColumnStart> {
++        if self.effective_layout_profile().hwpx_container() {
++            return Vec::new();
++        }
++        let mut starts = Vec::new();
++        for (section_idx, result) in self.pagination.iter().enumerate() {
++            // 연 그대로인 구역은 원본 바이트(raw_stream)로 저장된다. 이 세션에서 고치거나
++            // 만든 구역만 다시 쓴다.
++            let Some(section) = self
++                .document
++                .sections
++                .get(section_idx)
++                .filter(|section| section.raw_stream.is_none())
++            else {
++                continue;
++            };
++            for page in &result.pages {
++                if page.column_contents.len() < 2 {
++                    continue;
++                }
++                for column in &page.column_contents {
++                    // 쪽 가운데서 시작한 단 구역의 첫 단은 구역 나누기 자체가 조판의 경계다.
++                    // 다시 열 때 그 원점은 앞 구역의 높이로 정해지고, 이어 매긴 저장 줄은
++                    // 첫 문단 위 간격을 구역 위에서 덜어 한/글과 같은 자리에 놓인다. 거기에
++                    // 위 간격 원점을 적으면 다시 연 조판이 그 간격을 한 번 더 둔다.
++                    if column.column_index == 0 && column.zone_y_offset > 0.5 {
++                        continue;
++                    }
++                    if let Some((para, line, target)) =
++                        self.column_origin(column, &section.paragraphs)
++                    {
++                        let stored = section.paragraphs[para].line_segs[line].vertical_pos;
++                        let rewound = previous_line_vpos(&section.paragraphs, para, line)
++                            .is_none_or(|previous| stored < previous);
++                        if !rewound && stored != target {
++                            starts.push((section_idx, para, line, target));
++                        }
++                    }
++                }
++            }
++        }
++        starts.sort_unstable();
++        starts.dedup_by_key(|start| (start.0, start.1, start.2));
++        starts
++    }
++
++    /// 단의 첫 저장 줄과 그 줄에 적을 단 상대 vpos.
++    fn column_origin(
++        &self,
++        column: &ColumnContent,
++        paragraphs: &[Paragraph],
++    ) -> Option<(usize, usize, i32)> {
++        let spacing_before = |para: usize| {
++            self.styles
++                .para_styles
++                .get(paragraphs[para].para_shape_id as usize)
++                .map_or(0, |style| px_to_hwpunit(style.spacing_before, self.dpi).max(0))
++        };
++        let (para, line) = match column.items.first()? {
++            PageItem::FullParagraph { para_index } => (*para_index, 0),
++            PageItem::PartialParagraph {
++                para_index,
++                start_line,
++                ..
++            } => (*para_index, *start_line),
++            PageItem::Table { para_index, .. } => (*para_index, 0),
++            _ => return None,
++        };
++        if paragraphs.get(para)?.line_segs.get(line).is_some() {
++            // 한/글은 단 첫 문단의 첫 줄을 그 문단 위 간격에, 이어진 문단의 줄을 0 에 적는다.
++            let target = if line == 0 { spacing_before(para) } else { 0 };
++            return Some((para, line, target));
++        }
++        // 저장 줄이 없는 문단(탭 폭을 아직 재지 않은 문단은 줄 없이 저장한다)으로 단이
++        // 시작하면, 그 뒤 첫 저장 줄을 조판이 잰 단 안 자리에 적는다.
++        column.items.iter().skip(1).find_map(|item| {
++            let PageItem::FullParagraph { para_index } = item else {
++                return None;
++            };
++            paragraphs.get(*para_index)?.line_segs.first()?;
++            let origin = column.paragraph_origins.get(para_index)?;
++            let top = origin.flow_start + origin.spacing_before;
++            Some((*para_index, 0, px_to_hwpunit(top, self.dpi).max(0)))
++        })
++    }
++
++    /// 저장 사본에서 각 단 첫 줄을 원점에 적고, 다음 단 첫 줄이나 저장 되감김 앞까지의 줄을
++    /// 같은 양만큼 옮긴다.
++    pub(crate) fn write_column_starts(document: &mut Document, starts: &[ColumnStart]) {
++        for (index, &(section_idx, para_idx, line_idx, target)) in starts.iter().enumerate() {
++            let Some(section) = document.sections.get_mut(section_idx) else {
++                continue;
++            };
++            let next = starts
++                .get(index + 1)
++                .filter(|next| next.0 == section_idx)
++                .map(|next| (next.1, next.2));
++            let Some(first) = section
++                .paragraphs
++                .get(para_idx)
++                .and_then(|para| para.line_segs.get(line_idx))
++                .map(|line| line.vertical_pos)
++            else {
++                continue;
++            };
++            let delta = target - first;
++            let mut previous: Option<i32> = None;
++            'paragraphs: for (pi, para) in section.paragraphs.iter_mut().enumerate().skip(para_idx)
++            {
++                let from = if pi == para_idx { line_idx } else { 0 };
++                for (li, line) in para.line_segs.iter_mut().enumerate().skip(from) {
++                    if next == Some((pi, li)) {
++                        break 'paragraphs;
++                    }
++                    // 이미 있던 되감김(다음 쪽·단의 저장 원점)부터는 그 원점을 따른다.
++                    if previous.is_some_and(|previous| line.vertical_pos < previous) {
++                        break 'paragraphs;
++                    }
++                    previous = Some(line.vertical_pos);
++                    line.vertical_pos += delta;
++                }
++            }
++            section.raw_stream = None;
++        }
++    }
++}
++
++/// 문서 순서로 바로 앞 저장 줄의 vpos.
++fn previous_line_vpos(paragraphs: &[Paragraph], para: usize, line: usize) -> Option<i32> {
++    if line > 0 {
++        return paragraphs[para].line_segs.get(line - 1).map(|l| l.vertical_pos);
++    }
++    paragraphs[..para]
++        .iter()
++        .rev()
++        .find_map(|p| p.line_segs.last())
++        .map(|l| l.vertical_pos)
++}
+diff --git a/src/document_core/commands/document.rs b/src/document_core/commands/document.rs
+index 487d179e49..bc57ee449b 100644
+--- a/src/document_core/commands/document.rs
++++ b/src/document_core/commands/document.rs
+@@ -3000,8 +3000,10 @@ impl DocumentCore {
+         let grows_tables = grown_tables.iter().any(Option::is_some);
+         let page_starts = self.shifted_page_starts();
+         let cache_updates = self.managed_line_cache_updates();
++        let column_starts = self.unrewound_column_starts();
+         if !grows_tables
+             && page_starts.is_empty()
++            && column_starts.is_empty()
+             && self.render_normalization.text_reflowed_tables.is_empty()
+             && cache_updates.is_empty()
+             && !super::numbering_export::has_numbering_restarts(&self.document)
+@@ -3014,6 +3016,7 @@ impl DocumentCore {
+         grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+         super::numbering_export::lower_numbering_restarts(&mut snapshot);
+         self.write_page_starts(&mut snapshot, &page_starts);
++        Self::write_column_starts(&mut snapshot, &column_starts);
+         self.writeback_reflowed_table_frames(&mut snapshot);
+         crate::serializer::serialize_document(&snapshot)
+             .map_err(|e| HwpError::RenderError(e.to_string()))
+@@ -3419,6 +3422,7 @@ impl DocumentCore {
+         Self::apply_managed_line_cache_updates(&mut snapshot, cache_updates);
+         grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+         self.write_page_starts(&mut snapshot, &self.shifted_page_starts());
++        Self::write_column_starts(&mut snapshot, &self.unrewound_column_starts());
+         self.writeback_reflowed_table_frames_with_storage(&mut snapshot, storage)?;
+         let _report = try_convert_if_hwpx_source(&mut snapshot, self.source_format, storage)?;
+         super::header_footer_ops::lower_header_footer_field_markers(
+diff --git a/src/document_core/mod.rs b/src/document_core/mod.rs
+index a1b9276f8b..e97929b46c 100644
+--- a/src/document_core/mod.rs
++++ b/src/document_core/mod.rs
+@@ -33,6 +33,7 @@ mod hwp5_edit_session;
+ mod hwpx_edit_sync;
+ mod loaded_frame_restore;
+ mod table_reflow_owners;
++mod column_starts;
+ mod tac_host_rows;
+ pub use canvas_metric_requests::{CanvasMetricBatch, CanvasMetricReply, CanvasMetricRequest};
+ pub use host_font_environment::{
+-- 
+2.52.0.windows.1
+
