@@ -1,10 +1,11 @@
 {
-  "name": "crafthub",
+  "name": "rusty-365",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "build:web": "node scripts/build-web.mjs"
+    "build:web": "node scripts/build-web.mjs",
+    "package:vsix": "node scripts/build-vsix.mjs"
   },
   "devDependencies": {
     "@noble/hashes": "^2.5.0",

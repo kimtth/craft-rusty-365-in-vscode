@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="rim" x1=".2" y1="0" x2=".8" y2="1">
+      <stop stop-color="#59ceff"/>
+      <stop offset=".48" stop-color="#087bbb"/>
+      <stop offset="1" stop-color="#005699"/>
+    </linearGradient>
+    <linearGradient id="deep" x1="0" y1=".5" x2=".8" y2="1">
+      <stop stop-color="#002655"/>
+      <stop offset=".57" stop-color="#0048aa"/>
+      <stop offset="1" stop-color="#058fff"/>
+    </linearGradient>
+    <linearGradient id="mid" x1=".4" y1=".1" x2=".6" y2="1">
+      <stop stop-color="#00479c"/>
+      <stop offset="1" stop-color="#149fff"/>
+    </linearGradient>
+    <linearGradient id="sky" x1=".2" y1="0" x2=".76" y2="1">
+      <stop stop-color="#e1f7ff"/>
+      <stop offset=".42" stop-color="#76d2ff"/>
+      <stop offset="1" stop-color="#0984fa"/>
+    </linearGradient>
+    <clipPath id="cut">
+      <path clip-rule="evenodd" d="M0 0H100V100H0ZM55 79a24 24 0 1 0 48 0 24 24 0 1 0-48 0Z"/>
+    </clipPath>
+  </defs>
+  <path fill="url(#rim)" fill-rule="evenodd" d="M77.9 98.8 80.1 98.8 81.7 94.6 83.3 94.2 86.6 97.3 88.5 96.4 88.2 91.9 89.5 90.8 93.8 92.2 95.1 90.5 92.8 86.6 93.6 85.1 98.0 84.4 98.5 82.4 94.8 79.9 94.8 78.1 98.5 75.6 98.0 73.6 93.6 72.9 92.8 71.4 95.1 67.5 93.8 65.8 89.5 67.2 88.2 66.1 88.5 61.6 86.6 60.7 83.3 63.8 81.7 63.4 80.1 59.2 77.9 59.2 76.3 63.4 74.7 63.8 71.4 60.7 69.5 61.6 69.8 66.1 68.5 67.2 64.2 65.8 62.9 67.5 65.2 71.4 64.4 72.9 60.0 73.6 59.5 75.6 63.2 78.1 63.2 79.9 59.5 82.4 60.0 84.4 64.4 85.1 65.2 86.6 62.9 90.5 64.2 92.2 68.5 90.8 69.8 91.9 69.5 96.4 71.4 97.3 74.7 94.2 76.3 94.6ZM68 79a11 11 0 1 0 22 0 11 11 0 1 0-22 0Z"/>
+  <g clip-path="url(#cut)">
+    <g transform="translate(45 50) scale(1.54 1.38) translate(-48.5 -50)">
+      <path fill="url(#deep)" d="M22 38Q22 32 31 29L66 17Q75 14 75 23V59Q75 68 67 71L32 83Q22 86 22 77Z"/>
+      <path fill="url(#mid)" d="M22 40 75 24V42Q75 49 67 52L36 63Q24 67 22 75Z"/>
+      <path fill="url(#sky)" d="M22 38Q22 32 31 29L66 17Q75 14 75 23V27L55 40Q49 44 43 46L31 50Q22 53 22 60Z"/>
+    </g>
+  </g>
+</svg>

@@ -1,10 +1,11 @@
-//! Teams chats, channels, messages and calendar for CraftHub.
+//! Teams chats, channels, messages and calendar for Rusty 365.
 //!
 //! Reads always come from the local store. Live mode fills the store from Teams through the
 //! rusty-teams engine; demo mode fills it with sample data and writes to it directly.
 
 mod demo;
 mod live;
+mod orgs;
 mod service;
 mod view;
 

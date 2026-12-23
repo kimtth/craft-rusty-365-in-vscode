@@ -1,8 +1,8 @@
 body {
   background: var(--surface);
-  user-select: none;
   display: flex;
   flex-direction: column;
+  user-select: none;
 }
 
 #stage {
@@ -61,13 +61,54 @@ canvas {
   color: var(--danger);
 }
 
+.protected {
+  align-content: safe center;
+  align-items: center;
+  background: var(--content);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+  overflow: auto;
+  padding: 24px;
+  text-align: center;
+}
+
+.protected > .i,
+.protected > img {
+  color: var(--accent);
+  height: 48px;
+  width: 48px;
+}
+
+.protected h1,
+.protected p {
+  flex-basis: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.protected h1 {
+  font-size: 22px;
+  margin-top: 10px;
+}
+
+.protected p {
+  color: var(--text-2);
+  font-size: 14px;
+  margin-bottom: 12px;
+  padding: 0 max(0px, 50% - 230px);
+  user-select: text;
+}
+
 #bar {
   align-items: center;
+  background: var(--content);
   border-bottom: 1px solid var(--border);
   display: flex;
   flex: none;
-  gap: 2px;
-  height: 44px;
+  gap: 3px;
+  height: 48px;
   overflow-x: auto;
   padding: 0 10px;
   scrollbar-width: none;
@@ -108,7 +149,7 @@ canvas {
 
 .word {
   align-items: center;
-  border-radius: 6px;
+  border-radius: 8px;
   display: inline-flex;
   flex: none;
   gap: 6px;
@@ -147,20 +188,24 @@ canvas {
 
 .segments button[aria-pressed='true'] {
   background: var(--surface);
-  box-shadow: 0 1px 2px #0000001f;
-  color: var(--text);
+  box-shadow: var(--lift);
+  color: var(--accent);
+  font-weight: 600;
 }
 
 #facts {
   align-items: center;
+  background: var(--subtle);
   border-top: 1px solid var(--border);
   color: var(--text-3);
   display: flex;
   flex: none;
   font-size: 12px;
   gap: 14px;
-  height: 26px;
+  height: 28px;
+  overflow-x: auto;
   padding: 0 14px;
+  white-space: nowrap;
 }
 
 .float {
@@ -263,8 +308,9 @@ canvas {
   display: grid;
   flex: none;
   gap: 4px;
-  grid-template-columns: 200px auto auto auto;
+  grid-template-columns: minmax(0, 200px) auto auto auto;
   height: auto;
+  max-width: calc(100% - 32px);
   padding: 8px;
   position: absolute;
   right: 16px;

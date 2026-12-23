@@ -1,6 +1,7 @@
 /** The window's words. The Korean text is the key; a missing entry shows in Korean. */
 export default {
   en: {
+    '알림': 'Activity',
     '열린 문서': 'Open documents',
     '새 문서 또는 파일 열기': 'New document or open file',
     '검색 또는 명령': 'Search or run a command',
@@ -93,6 +94,7 @@ export default {
     'Ctrl+Enter 옆에 열기': 'Ctrl+Enter Open beside',
   },
   ja: {
+    '알림': 'アクティビティ',
     '열린 문서': '開いている文書',
     '새 문서 또는 파일 열기': '新規作成またはファイルを開く',
     '검색 또는 명령': '検索またはコマンド',

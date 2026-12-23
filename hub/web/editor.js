@@ -1,14 +1,14 @@
 /**
  * One document in one editor. The page that frames this one gives it a file and stores what it saves:
  *   in:  { type: 'open', name, bytes }, { type: 'save' }
- *   out: { type: 'loaded' }, { type: 'save', name, bytes, copy }, { type: 'dirty', dirty }, { type: 'failed', error }
+ *   out: { type: 'loaded' }, { type: 'protected' }, { type: 'openOutside' }, { type: 'reveal' }, { type: 'save', name, bytes, copy }, { type: 'dirty', dirty }, { type: 'failed', error }
  * `copy` is true for exports and Save As: the opened file stays as it is.
  */
 import { kindOf } from './formats.js'
 import { language, locale, translator } from './i18n.js'
 import tables from './tools.strings.js'
 import { passKeys } from './keys.js'
-import { h } from './ui.js'
+import { h, icon } from './ui.js'
 
 const t = translator(tables)
 const stage = document.getElementById('stage')
@@ -167,9 +167,48 @@ async function rhwp(file) {
   return openStudio({ t, stage, file, save, dirty, fail: (error) => send({ type: 'failed', error }) })
 }
 
+/**
+ * Whether only Office or a PDF reader can open the file: 'label' when a sensitivity label encrypts it for
+ * certain people, 'password' when it has a password. Labels without encryption are plain files.
+ */
+function protection(bytes) {
+  const text = new TextDecoder('latin1').decode(bytes)
+  const wide = (word) => [...word].join('\0')
+  if (text.startsWith('%PDF')) return text.includes('MicrosoftIRMServices') ? 'label' : null
+  if (!text.startsWith('\xD0\xCF\x11\xE0')) return null
+  if (text.includes(wide('DRMEncrypted')) || text.includes(wide('DRMContent'))) return 'label'
+  return text.includes(wide('EncryptedPackage')) ? 'password' : null
+}
+
+/** Says why the file cannot be edited here, and hands it to the program that can. */
+function showProtected(file, reason) {
+  const [title, text] =
+    reason === 'label'
+      ? [t('보호된 파일입니다'), t('{name}은(는) 민감도 레이블로 암호화되어 있습니다. 권한은 Microsoft 365 앱에서만 확인할 수 있습니다.', { name: file.name })]
+      : [t('암호가 걸린 파일입니다'), t('{name}은(는) 여기서 열 수 없습니다. 원래 앱에서 암호를 입력하세요.', { name: file.name })]
+  const page = h(
+    'div.protected',
+    {},
+    icon('lock'),
+    h('h1', { textContent: title }),
+    h('p', { textContent: text }),
+    h('button.button', { type: 'button', textContent: t('폴더에서 보기'), click: () => send({ type: 'reveal' }) }),
+    h('button.button.primary', { type: 'button', textContent: t('원래 앱에서 열기'), click: () => send({ type: 'openOutside' }) }),
+  )
+  stage.replaceChildren(page)
+  send({ type: 'protected' })
+  return { open: () => location.reload(), save() {} }
+}
+
 async function start(file) {
   const kind = kindOf(file.name)
   if (!kind) throw new Error(t('지원하지 않는 형식입니다: {name}', { name: file.name }))
+  const reason = protection(file.bytes)
+  // Word and Excel files with a password ask for it in their own editors.
+  if (reason === 'label' || (reason && kind.app === 'deckcraft')) {
+    status.style.display = 'none'
+    return showProtected(file, reason)
+  }
   const editor = await (kind.app === 'drawio' ? drawio(file) : kind.app === 'rhwp' ? rhwp(file) : canvasEditor(kind, file))
   status.style.display = 'none'
   const inside = stage.querySelector(':scope > iframe:not(#preview)')

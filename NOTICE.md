@@ -1,6 +1,6 @@
 # Third-party notices
 
-CraftHub's own code is under the MIT licence or the Apache License 2.0, at your choice: see `LICENSE-MIT` and `LICENSE-APACHE`.
+Rusty 365's own code is under the MIT licence or the Apache License 2.0, at your choice: see `LICENSE-MIT` and `LICENSE-APACHE`.
 
 It builds on the projects below. Their licence texts are in the folders named here, or come with the files that the build downloads.
 
@@ -20,4 +20,4 @@ It builds on the projects below. Their licence texts are in the folders named he
 
 `hub/scripts/vendor.ps1` and `hub/scripts/vendor-fonts.mjs` make every change to the copied projects. `hub/vendor/sources.json` lists the exact version of each.
 
-CraftHub is not affiliated with Microsoft. Word, Excel, PowerPoint and Teams are trademarks of Microsoft.
+Rusty 365 is not affiliated with Microsoft. Word, Excel, PowerPoint and Teams are trademarks of Microsoft.

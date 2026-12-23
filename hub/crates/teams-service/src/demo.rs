@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
-use chatsvc::{CalendarEvent, EventAttendee, NewEvent, Reply, ResponseType};
+use chatsvc::{ActivityItem, ActivitySnapshot, CalendarEvent, EventAttendee, NewEvent, Reply, ResponseType};
 use chrono::{DateTime, Duration, Local, Utc};
 use serde_json::{Value, json};
 use store::{ChannelRecord, ChatRecord, MemberRecord, MessageImportance, MessageRecord, Store, TeamRecord};
@@ -19,9 +19,13 @@ const PEOPLE: [(&str, &str, &str, &str); 4] = [
     ("morgan", "Morgan Choi", "Product manager", "Away"),
     ("riley", "Riley Han", "Data analyst", "Offline"),
 ];
+/// Sample messages that also show as activity: conversation, sender, kind.
+const ACTIVITY: [(&str, &str, &str); 3] =
+    [("19:demo-design", "alex", "mentionInChat"), ("19:demo-design", "jordan", "reactionInChat"), ("19:demo-release", "jordan", "mention")];
 const FILE_URL: &str = "demo-file:";
 
 pub struct Demo {
+    pub activity: ActivitySnapshot,
     events: Vec<CalendarEvent>,
     files: HashMap<String, (String, Vec<u8>)>,
     pinned_chats: Vec<String>,
@@ -56,6 +60,7 @@ impl Demo {
     pub fn seed(store: &Store) -> Result<Self> {
         let now = Utc::now();
         let mut demo = Self {
+            activity: ActivitySnapshot::default(),
             events: Vec::new(),
             files: HashMap::new(),
             pinned_chats: vec!["19:demo-design".into()],
@@ -102,8 +107,24 @@ impl Demo {
                 answer.reply_to_id = Some(record.message_id.clone());
                 store.upsert_messages(&[answer])?;
             }
+            if let Some((_, _, kind)) = ACTIVITY.iter().find(|entry| entry.0 == conversation && entry.1 == sender) {
+                let at = record.created_at.timestamp_millis();
+                demo.activity.items.push(ActivityItem {
+                    message_id: format!("activity-{}", record.message_id),
+                    activity_type: (*kind).into(),
+                    source_thread_id: conversation.into(),
+                    source_message_id: Some(record.message_id.clone()),
+                    source_user_id: Some(sender.into()),
+                    source_user_name: name_of(sender).into(),
+                    preview: teams_core::copy_text(&record),
+                    timestamp_ms: at,
+                    version_ms: at,
+                    ..ActivityItem::default()
+                });
+            }
             demo.store_message(store, record, sender != ME.0)?;
         }
+        demo.activity.items.sort_by_key(|item| std::cmp::Reverse(item.timestamp_ms));
 
         let today = Local::now().date_naive().and_hms_opt(0, 0, 0).context("no midnight")?;
         let at = |day: i64, hour: i64| {

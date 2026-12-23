@@ -18,6 +18,7 @@ const stored = (key, otherwise) => {
 const store = (key, value) => localStorage.setItem(key, JSON.stringify(value))
 
 const TEAMS = [
+  { id: 'activity', label: '알림', icon: 'notifications' },
   { id: 'chat', label: '채팅', icon: 'chat_bubble' },
   { id: 'teams', label: '팀', icon: 'group' },
   { id: 'calendar', label: '일정', icon: 'calendar_month' },
@@ -31,7 +32,7 @@ let place = 'home'
 let current = null
 let beside = null
 let docked = stored('dock', false)
-let unread = { chat: 0, teams: 0 }
+let unread = { activity: 0, chat: 0, teams: 0 }
 /** Left menu entries the user switched off. */
 let hiddenApps = new Set(stored('hiddenApps', []))
 let nextId = 1
@@ -139,7 +140,7 @@ function layout() {
   $('#split').disabled = tabs.length < 2
   $('#split').classList.toggle('on', two)
   $('#dock').classList.toggle('on', dockShown)
-  document.title = document_ && current ? `${current.title} - CraftHub` : 'CraftHub'
+  document.title = document_ && current ? `${current.title} - Rusty 365` : 'Rusty 365'
   drawRail()
   store('dock', docked)
   store('tabs', { paths: tabs.map((tab) => tab.path), current: document_ ? current?.path : null, beside: beside?.path })
@@ -224,6 +225,7 @@ async function openFile(path, { nextTo = false } = {}) {
 
 /** Asks the editor for the document; resolves once it is on disk. */
 async function save(tab) {
+  if (tab.protected) return
   const done = new Promise((resolve) => (tab.saved = resolve))
   tab.frame.contentWindow.postMessage({ type: 'save' }, location.origin)
   const late = new Promise((_, reject) => setTimeout(() => reject(new Error(t('{name}: 저장이 끝나지 않았습니다', { name: tab.title }))), 30000))
@@ -399,7 +401,7 @@ async function drawPage() {
   if (place === 'document' || TEAMS.some((view) => view.id === place)) return
   const mine = ++drawing
   const kind = KINDS.find((candidate) => candidate.id === place)
-  const openButton = h('button.button', { type: 'button', click: attempt(() => pickFile(kind)) }, icon('folder_open'), t('파일 열기'))
+  const openButton = h(kind ? 'button.button' : 'button.button.primary', { type: 'button', click: attempt(() => pickFile(kind)) }, icon('folder_open'), t('파일 열기'))
   const redraw = (change) => (id) => {
     change(id)
     drawPage()
@@ -417,7 +419,7 @@ async function drawPage() {
         ),
       ]
     : [
-        h('div.title', {}, h('h1', { textContent: t('새 문서') })),
+        h('div.title', {}, h('h1', { textContent: t('새 문서') }), h('span.grow'), openButton),
         h(
           'div.make',
           {},
@@ -431,7 +433,7 @@ async function drawPage() {
     {},
     ...pills(SOURCES, source, redraw((id) => (source = id))),
     h('span.grow'),
-    ...(kind ? [] : [...pills(GROUPS, group, redraw((id) => (group = id))), openButton]),
+    ...(kind ? [] : pills(GROUPS, group, redraw((id) => (group = id)))),
   )
   let list = []
   try {
@@ -800,8 +802,14 @@ const FROM_TEAMS = {
     if (frame === teamsFrames.full && kindOf(path) && !docked) toggleDock()
   },
   unread(_, message) {
-    unread = { chat: message.chats, teams: message.teams }
+    unread = { activity: message.activity, chat: message.chats, teams: message.teams }
     drawRail()
+  },
+  /** The page changed to another view by itself. */
+  view(frame, message) {
+    if (frame !== teamsFrames.full) return
+    place = message.view
+    layout()
   },
   answer(_, message) {
     answers.get(message.id)?.(message.results)
@@ -830,6 +838,9 @@ const FROM_EDITOR = {
   },
   save: storeDocument,
   dirty: (tab, message) => setDirty(tab, message.dirty),
+  protected: (tab) => (tab.protected = true),
+  openOutside: (tab) => post('open-outside', { path: tab.path }),
+  reveal: (tab) => post('reveal', { path: tab.path }),
   failed: (tab, message) => notice(`${tab.title}: ${message.error}`, { error: true }),
   palette: showPalette,
 }

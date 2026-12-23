@@ -1,6 +1,8 @@
 //! The requests the window can make.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -14,6 +16,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::demo::Demo;
 use crate::live::Live;
+use crate::orgs::Orgs;
 use crate::view;
 
 const DEFAULT_MESSAGES: usize = 50;
@@ -63,6 +66,8 @@ pub struct Shared {
     pub live: RwLock<Option<Arc<Live>>>,
     connection: Mutex<Connection>,
     demo: Option<Mutex<Demo>>,
+    orgs: Mutex<Orgs>,
+    folder: PathBuf,
     #[cfg(windows)]
     login: Mutex<Option<Arc<webview::WebViewTransport>>>,
 }
@@ -71,6 +76,26 @@ impl Shared {
     pub fn set_connection(&self, connection: Connection) {
         *lock(&self.connection) = connection;
         self.outbox.event("connection", json!(connection.name()));
+    }
+
+    pub fn connection(&self) -> Connection {
+        *lock(&self.connection)
+    }
+
+    /// Keeps the organizations Teams listed, so switching back works without a new list.
+    #[cfg(windows)]
+    pub fn set_orgs(&self, list: Vec<crate::orgs::Org>) {
+        let mut orgs = lock(&self.orgs);
+        if orgs.list != list {
+            orgs.list = list;
+            let _ = orgs.save(&self.folder);
+            self.outbox.event("orgs", Value::Null);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn guest(&self) -> Option<String> {
+        lock(&self.orgs).guest().map(str::to_owned)
     }
 
     #[cfg(windows)]
@@ -190,31 +215,34 @@ impl Service {
     pub fn demo(outbox: Outbox) -> Result<Self> {
         let store = Arc::new(Store::open_in_memory()?);
         let demo = Demo::seed(&store)?;
-        Ok(Self::new(store, outbox, Some(demo), Connection::Connected))
+        Ok(Self::new(store, outbox, Some(demo), Connection::Connected, Orgs::default(), PathBuf::new()))
     }
 
     #[cfg(windows)]
     pub fn live(outbox: Outbox) -> Result<Self> {
-        let folder = directories::ProjectDirs::from("", "", "CraftHub").context("no app data folder")?.data_local_dir().join("teams");
+        let folder = directories::ProjectDirs::from("", "", "Rusty 365").context("no app data folder")?.data_local_dir().join("teams");
         std::fs::create_dir_all(&folder)?;
-        let store = Arc::new(Store::open(&folder.join("teams.db"))?);
-        let service = Self::new(store, outbox, None, Connection::Connecting);
+        let orgs = Orgs::load(&folder);
+        let store = Arc::new(Store::open(&folder.join(orgs.database()))?);
+        let service = Self::new(store, outbox, None, Connection::Connecting, orgs, folder.clone());
         tokio::spawn(Live::run(service.0.clone(), folder));
         Ok(service)
     }
 
     #[cfg(not(windows))]
     pub fn live(_: Outbox) -> Result<Self> {
-        bail!("CraftHub signs in to Teams on Windows only")
+        bail!("Rusty 365 signs in to Teams on Windows only")
     }
 
-    fn new(store: Arc<Store>, outbox: Outbox, demo: Option<Demo>, connection: Connection) -> Self {
+    fn new(store: Arc<Store>, outbox: Outbox, demo: Option<Demo>, connection: Connection, orgs: Orgs, folder: PathBuf) -> Self {
         Self(Arc::new(Shared {
             store,
             outbox,
             live: RwLock::new(None),
             connection: Mutex::new(connection),
             demo: demo.map(Mutex::new),
+            orgs: Mutex::new(orgs),
+            folder,
             #[cfg(windows)]
             login: Mutex::new(None),
         }))
@@ -262,6 +290,26 @@ impl Service {
                 let me = self.me();
                 Ok(view::sidebar(&self.0.store.sidebar()?, &folders, me.as_ref().map(|me| me.user_id.as_str())))
             }
+            "orgs" => Ok(lock(&self.0.orgs).listing()),
+            "switchOrg" => {
+                let mut orgs = lock(&self.0.orgs);
+                orgs.switch(text(params, "id")?)?;
+                orgs.save(&self.0.folder)?;
+                self.0.outbox.event("orgSwitched", Value::Null);
+                // The app starts the service again with the next request, now for the chosen organization.
+                tokio::spawn(async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    std::process::exit(0);
+                });
+                Ok(Value::Null)
+            }
+            "activity" => {
+                let feed = match &self.0.demo {
+                    Some(demo) => Some(lock(demo).activity.clone()),
+                    None => teams_core::stored_activity_feed(&self.0.store),
+                };
+                Ok(feed.map_or_else(|| json!([]), |feed| view::activity(&feed)))
+            }
             "messages" => self.messages(params).await,
             "search" => {
                 let query = text(params, "query")?;
@@ -297,10 +345,18 @@ impl Service {
             },
         };
         let messages = self.0.store.messages(conversation, None, limit)?;
+        let people: Vec<String> = messages.iter().flat_map(view::unnamed_people).collect();
+        let mut names = self.0.store.display_names(&people)?;
+        let unknown: Vec<String> = people.into_iter().filter(|id| !names.contains_key(id)).collect();
+        if !unknown.is_empty()
+            && let Ok(live) = self.connected()
+        {
+            names.extend(live.names(&unknown).await);
+        }
         Ok(json!({
             "full": messages.len() == limit,
             "messages": messages.iter()
-                .map(|record| view::message(record, me, saved.contains(&record.message_id), pinned.contains(&record.message_id)))
+                .map(|record| view::message(record, me, &names, saved.contains(&record.message_id), pinned.contains(&record.message_id)))
                 .collect::<Vec<_>>(),
         }))
     }
@@ -312,6 +368,25 @@ impl Service {
             "login" | "typing" => return Ok(Value::Null),
             "open" => {
                 demo.read(store, text(params, "conversation")?)?;
+                self.0.outbox.event("sidebar", Value::Null);
+                return Ok(Value::Null);
+            }
+            "readActivity" => {
+                match optional(params, "id") {
+                    Some(id) => drop(demo.activity.mark_read(id)),
+                    None => demo.activity.mark_all_read(Utc::now().timestamp_millis()),
+                }
+                self.0.outbox.event("activity", Value::Null);
+                return Ok(Value::Null);
+            }
+            "markAllRead" => {
+                if flag(params, "channels") {
+                    store.mark_all_channels_read()?;
+                } else {
+                    for chat in store.sidebar()?.chats.iter().filter(|chat| chat.unread) {
+                        demo.read(store, &chat.id)?;
+                    }
+                }
                 self.0.outbox.event("sidebar", Value::Null);
                 return Ok(Value::Null);
             }
@@ -380,6 +455,7 @@ impl Service {
                 self.changed(text(params, "target")?);
             }
             "mute" => store.set_chat_muted(conversation, flag(params, "on"))?,
+            "markRead" => demo.read(store, conversation)?,
             "markUnread" => store.mark_chat_unread(conversation, DateTime::<Utc>::UNIX_EPOCH)?,
             "pinChat" => demo.pin_chat(conversation, flag(params, "on")),
             other => bail!("unknown request {other}"),
@@ -404,6 +480,24 @@ impl Service {
                 engine.fetch_newer(&conversation).await?;
                 engine.mark_read(&conversation).await?;
                 self.changed(&conversation);
+                return Ok(Value::Null);
+            }
+            "readActivity" => {
+                match optional(params, "id") {
+                    Some(id) => engine.mark_activity_read(id).await?,
+                    None => engine.mark_all_activity_read().await?,
+                }
+                return Ok(Value::Null);
+            }
+            "markAllRead" => {
+                if flag(params, "channels") {
+                    engine.mark_all_channels_read().await?;
+                } else {
+                    for chat in self.0.store.sidebar()?.chats.iter().filter(|chat| chat.unread) {
+                        engine.mark_read(&chat.id).await?;
+                    }
+                }
+                self.0.outbox.event("sidebar", Value::Null);
                 return Ok(Value::Null);
             }
             "people" => {
@@ -543,6 +637,7 @@ impl Service {
                 self.changed(target);
             }
             "mute" => engine.set_chat_muted(conversation, flag(params, "on")).await?,
+            "markRead" => engine.mark_read(conversation).await?,
             "markUnread" => engine.mark_unread(conversation).await?,
             "pinChat" => live.pin_chat(conversation, flag(params, "on")).await?,
             other => bail!("unknown request {other}"),
@@ -597,6 +692,32 @@ mod tests {
 
         ask("delete", json!({ "conversation": CHAT, "id": id })).await;
         assert_eq!(messages(&service, CHAT).await.pop().unwrap()["deleted"], true);
+    }
+
+    #[tokio::test]
+    async fn activity_can_be_read_one_by_one_or_all_at_once() {
+        let service = service();
+        let unread = async || {
+            let list = service.call("activity", &Value::Null).await.unwrap();
+            list.as_array().unwrap().iter().filter(|item| item["read"] == false).map(|item| item["id"].clone()).collect::<Vec<_>>()
+        };
+        let before = unread().await;
+        assert!(before.len() > 1);
+        service.call("readActivity", &json!({ "id": before[0] })).await.unwrap();
+        assert_eq!(unread().await, before[1..]);
+        service.call("readActivity", &json!({})).await.unwrap();
+        assert!(unread().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn everything_can_be_marked_as_read_at_once() {
+        let service = service();
+        for (channels, list) in [(true, "/teams/0/channels"), (false, "/chats")] {
+            let unread = |sidebar: Value| sidebar.pointer(list).unwrap().as_array().unwrap().iter().filter(|item| item["unread"] == true).count();
+            assert!(unread(service.call("sidebar", &Value::Null).await.unwrap()) > 0);
+            service.call("markAllRead", &json!({ "channels": channels })).await.unwrap();
+            assert_eq!(unread(service.call("sidebar", &Value::Null).await.unwrap()), 0);
+        }
     }
 
     #[tokio::test]

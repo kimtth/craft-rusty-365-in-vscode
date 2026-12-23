@@ -1,4 +1,4 @@
-//! The CraftHub desktop window. The web page in it draws everything; this program gives the page
+//! The Rusty 365 desktop window. The web page in it draws everything; this program gives the page
 //! files, dialogs and Teams, over requests to `hub://localhost/api/`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -15,8 +15,8 @@ use anyhow::{Context as _, Result};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::platform::windows::WindowBuilderExtWindows as _;
-use tao::window::{ResizeDirection, Window, WindowBuilder};
+use tao::platform::windows::{IconExtWindows as _, WindowBuilderExtWindows as _};
+use tao::window::{Icon, ResizeDirection, Window, WindowBuilder};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewExtWindows as _};
 
 use crate::api::Api;
@@ -36,7 +36,7 @@ const ORIGIN: &str = "http://hub.localhost/";
 
 fn data_folder() -> Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?;
-    Ok(PathBuf::from(base).join("CraftHub"))
+    Ok(PathBuf::from(base).join("Rusty 365"))
 }
 
 /// What the page asks of the window frame.
@@ -74,7 +74,7 @@ fn theme(window: &Window, webview: &WebView, theme: Option<tao::window::Theme>) 
 fn main() -> Result<()> {
     let program = std::env::current_exe()?;
     let folder = program.parent().context("the program has no folder")?;
-    let web = std::env::var_os("CRAFTHUB_WEB").map_or_else(|| folder.join("web"), PathBuf::from);
+    let web = std::env::var_os("RUSTY_365_WEB").map_or_else(|| folder.join("web"), PathBuf::from);
     let (options, files): (Vec<String>, Vec<String>) = std::env::args()
         .skip(1)
         .partition(|argument| argument.starts_with("--"));
@@ -85,8 +85,12 @@ fn main() -> Result<()> {
     let data = data_folder()?;
 
     let events = EventLoopBuilder::<Ask>::with_user_event().build();
+    // Number 1 is the icon that build.rs puts into the program.
+    let icon = Icon::from_resource(1, None).ok();
     let window = WindowBuilder::new()
-        .with_title("CraftHub")
+        .with_title("Rusty 365")
+        .with_window_icon(icon.clone())
+        .with_taskbar_icon(icon)
         .with_inner_size(LogicalSize::new(1440.0, 900.0))
         .with_min_inner_size(LogicalSize::new(640.0, 480.0))
         .with_decorations(false)
@@ -94,7 +98,7 @@ fn main() -> Result<()> {
         .build(&events)?;
     let demo = options.iter().any(|option| option == "--demo");
     let teams = Teams::new(
-        folder.join("crafthub-teams.exe"),
+        folder.join("rusty-365-teams.exe"),
         demo,
         events.create_proxy(),
     );

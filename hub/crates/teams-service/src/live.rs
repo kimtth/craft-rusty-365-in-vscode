@@ -1,11 +1,11 @@
 //! The signed-in Teams session: a hidden Teams web page provides the tokens, the rusty-teams
 //! engine keeps the store current, and changes are announced to the window.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use chatsvc::Calendar;
+use chatsvc::{Calendar, UserProfiles};
 use session::Session;
 use store::Store;
 use teams_core::{FolderKind, SyncEngine};
@@ -18,14 +18,47 @@ pub struct Live {
     pub engine: Arc<SyncEngine>,
     pub calendar: Calendar<chatsvc::cards::SessionCardTransport>,
     saved: Mutex<Option<HashSet<(String, String)>>>,
+    profiles: UserProfiles,
+    /// People already looked up; `None` when Teams does not know them.
+    names: Mutex<HashMap<String, Option<String>>>,
 }
 
 impl Live {
+    /// `session` is for the shown organization, `home` for the account's own one.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn new(session: &Session, store: Arc<Store>) -> Self {
-        let engine = SyncEngine::new(graph::Graph::new(session.clone()), store)
-            .with_folder_source(Arc::new(teams_core::ChatsvcFolderSource::new(session)));
-        Self { engine: Arc::new(engine), calendar: Calendar::new(session), saved: Mutex::new(None) }
+    fn new(home: &Session, session: &Session, store: Arc<Store>) -> Self {
+        let mut graph = graph::Graph::new(session.clone());
+        if session.tenant().is_some() {
+            // Guests have no OneDrive there, so chat files go to the home one.
+            graph = graph.with_home_drive(home.clone());
+        }
+        let engine = SyncEngine::new(graph, store).with_folder_source(Arc::new(teams_core::ChatsvcFolderSource::new(session)));
+        // A guest has no calendar in the visited organization.
+        Self {
+            engine: Arc::new(engine),
+            calendar: Calendar::new(home),
+            saved: Mutex::new(None),
+            profiles: UserProfiles::new(session),
+            names: Mutex::default(),
+        }
+    }
+
+    /// Names of people the store does not know: first from this organization, then from others.
+    pub async fn names(&self, ids: &[String]) -> HashMap<String, String> {
+        let mut names = self.names.lock().await;
+        let asked: Vec<String> = ids.iter().filter(|id| !names.contains_key(*id)).cloned().collect();
+        if !asked.is_empty()
+            && let Ok(mut found) = self.profiles.fetch(&asked).await
+        {
+            let others: Vec<String> = asked.iter().filter(|id| !found.iter().any(|person| person.user_id == **id)).cloned().collect();
+            let outside = if others.is_empty() { Ok(Vec::new()) } else { self.profiles.fetch_federated(&others).await };
+            if let Ok(outside) = outside {
+                found.extend(outside);
+                names.extend(others.into_iter().map(|id| (id, None)));
+            }
+            names.extend(found.into_iter().map(|person| (person.user_id, person.display_name)));
+        }
+        ids.iter().filter_map(|id| Some((id.clone(), names.get(id)?.clone()?))).collect()
     }
 
     /// Saved and pinned marks are extras: when Teams does not answer, messages show without them.
@@ -83,11 +116,14 @@ mod sync {
     use tokio::sync::{broadcast, mpsc};
 
     use super::*;
+    use crate::orgs::Org;
     use crate::service::{Connection, Shared};
 
     const CONNECT_RETRY: Duration = Duration::from_secs(8);
     const FULL_REFRESH: Duration = Duration::from_secs(120);
     const REALTIME_RETRY: Duration = Duration::from_secs(15);
+    /// How often the window redraws the list while the first sync runs.
+    const PROGRESS: Duration = Duration::from_secs(3);
     /// A new message is often not readable yet when its notification arrives.
     const ARRIVAL_RETRIES: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(8)];
 
@@ -100,13 +136,13 @@ mod sync {
             let transport = webview::start(webview::HostConfig {
                 user_data_folder: folder.join("browser"),
                 os_sso: true,
-                window_title: "CraftHub - Microsoft Teams".into(),
+                window_title: "Rusty 365 - Microsoft Teams".into(),
                 log: |_| {},
                 apps: &session::App::ALL,
                 runtime: tokio::runtime::Handle::current(),
             });
             shared.set_login(transport.clone());
-            let session = loop {
+            let home = loop {
                 match Session::with_transport(transport.clone(), SessionConfig::for_app()).await {
                     Ok(session) => break session,
                     Err(error) => {
@@ -116,7 +152,9 @@ mod sync {
                 }
             };
             transport.login_settled();
-            let live = Arc::new(Live::new(&session, shared.store.clone()));
+            let session = shared.guest().map_or_else(|| home.clone(), |id| home.in_tenant(&id));
+            let live = Arc::new(Live::new(&home, &session, shared.store.clone()));
+            tokio::spawn(list_orgs(home, shared.clone()));
             *shared.live.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(live.clone());
             let (nudge, nudges) = mpsc::unbounded_channel();
             tokio::spawn(announce(live.engine.subscribe(), shared.clone()));
@@ -125,10 +163,39 @@ mod sync {
         }
     }
 
+    async fn list_orgs(home: Session, shared: Arc<Shared>) {
+        loop {
+            if let Ok(tenants) = chatsvc::list_tenants(&home).await {
+                let home_user_id = if chatsvc::home_is_ambiguous(&tenants) {
+                    graph::Graph::new(home.clone()).me().await.ok().map(|user| user.id)
+                } else {
+                    None
+                };
+                let tenants = chatsvc::settle_home(tenants, home_user_id.as_deref());
+                if tenants.iter().any(|tenant| tenant.home) {
+                    shared.set_orgs(tenants.into_iter().map(|tenant| Org { id: tenant.id, name: tenant.name, home: tenant.home }).collect());
+                    return;
+                }
+            }
+            tokio::time::sleep(CONNECT_RETRY).await;
+        }
+    }
+
     /// The chat list: every two minutes, and soon after a live event asks for it.
     async fn refresh(live: Arc<Live>, shared: Arc<Shared>, mut nudges: mpsc::UnboundedReceiver<()>) {
         loop {
-            match live.engine.refresh_sidebar().await {
+            let sync = live.engine.refresh_sidebar();
+            tokio::pin!(sync);
+            let synced = loop {
+                tokio::select! {
+                    synced = &mut sync => break synced,
+                    // The first sync takes minutes: show the chats that are already stored.
+                    _ = tokio::time::sleep(PROGRESS), if shared.connection() == Connection::Connecting => {
+                        shared.outbox.event("sidebar", Value::Null);
+                    }
+                }
+            };
+            match synced {
                 Ok(_) => {
                     let _ = live.engine.refresh_folders().await;
                     let _ = live.engine.fill_folder_chats().await;
@@ -155,6 +222,7 @@ mod sync {
                     | CoreEvent::MessagesStoredLate { conversation_id, .. }
                     | CoreEvent::PinsChanged { conversation_id },
                 ) => shared.outbox.event("messages", json!(conversation_id)),
+                Ok(CoreEvent::ActivityChanged) => shared.outbox.event("activity", Value::Null),
                 Ok(CoreEvent::PresenceChanged) => shared.outbox.event("presence", Value::Null),
                 Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => return,
@@ -190,6 +258,9 @@ mod sync {
     }
 
     async fn arrived(live: Arc<Live>, nudge: mpsc::UnboundedSender<()>, event: chatsvc::MessageEvent) {
+        if event.conversation_id.as_deref() == Some(chatsvc::ACTIVITY_FEED_ID) {
+            return live.engine.refresh_activity().await;
+        }
         // Streams named 48: carry notifications and call logs, not chats.
         let conversation = event.conversation_id.as_deref().filter(|id| !id.starts_with("48:"));
         let engine = &live.engine;

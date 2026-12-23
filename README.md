@@ -1,8 +1,10 @@
-# CraftHub
+# Rusty 365
 
-Edit documents and chat in Teams in one window. CraftHub runs as a Windows app and as a VS Code extension.
+Edit documents and chat in Teams in one window. Rusty 365 runs as a Windows app and as a VS Code extension.
 
-> **Early version.** You build it from source; there is no installer yet. Teams has been tested with sample data only.
+Rusty 365 is a wrapper around the ArtCraft document editors ([WordCraft](https://github.com/storytold/wordcraft), [GridCraft](https://github.com/storytold/gridcraft), [DeckCraft](https://github.com/storytold/deckcraft), and [PdfCraft](https://github.com/storytold/pdfcraft)), [rhwp](https://github.com/edwardkim/rhwp), and components from [rusty-teams](https://github.com/danieldaeschle/rusty-teams) and [IeumOffice](https://github.com/pblsketch/ieumoffice).
+
+> **Early version.** Download the Windows app or the VS Code extension from [Releases](../../releases), or build from source. There is no installer yet. The newest Teams features have been tested with sample data only.
 
 ## What it does
 
@@ -11,7 +13,7 @@ Edit documents and chat in Teams in one window. CraftHub runs as a Windows app a
 | Office files | Word, Excel, PowerPoint, PDF |
 | Other documents | Markdown, HTML, Hangul (`.hwp`, `.hwpx`) |
 | Drawings | Mind maps (`.xmind`), diagrams (`.drawio`), whiteboards (`.whiteboard`) |
-| Teams | Chats, channels and calendar. No calls or meetings |
+| Teams | Activity, chats, channels and calendar. Switch between your organizations. No calls or meetings |
 | Window | Tabs, two documents side by side, chat beside a document, one search for files, chats and commands (`Ctrl+K`) |
 | Languages | Korean, English, Japanese |
 
@@ -19,13 +21,7 @@ Edit documents and chat in Teams in one window. CraftHub runs as a Windows app a
 
 Both apps show the same web page. The page puts each file in the editor for its format. Most editors are Rust code compiled to WebAssembly, which is a fast program format for browsers.
 
-```text
-Windows app (Rust) ──┐                 ┌─ Craft engines: Word, Excel, PowerPoint, PDF
-                     ├── web page ─────┼─ hub/crates/editors: Markdown, HTML, mind map, whiteboard
-VS Code extension ───┘                 ├─ rhwp: Hangul
-        │                              └─ draw.io: diagrams
-        └── crafthub-teams: a separate program that talks to Teams
-```
+<img src="docs/architecture.webp" width="800" alt="The Windows app and the VS Code extension show one web page. The page opens each file in an editor: Craft engines, hub/crates/editors, rhwp or draw.io. Both apps also start rusty-365-teams, which talks to Teams.">
 
 Documents stay on your computer. Text uses the fonts installed in Windows, and Noto Sans CJK when one is missing.
 
@@ -45,22 +41,32 @@ cargo build               # the app and the Teams program
 **Windows app**, with sample Teams data:
 
 ```powershell
-$env:CRAFTHUB_WEB = "$pwd\dist\web"
-.\target\debug\crafthub.exe --demo
+$env:RUSTY_365_WEB = "$pwd\dist\web"
+.\target\debug\rusty-365.exe --demo
 ```
 
-Leave out `--demo` to sign in to your own Teams account.
+Leave out `--demo` to sign in to your own Teams account. The first sync can take a few minutes; chats appear while it runs.
+
+If your account belongs to more than one organization, an organization button appears above the chat list. Each organization keeps its own local copy, and the calendar is always your own organization's.
 
 **VS Code extension**:
 
 ```powershell
 New-Item -ItemType Junction vscode\web -Target "$pwd\dist\web"
 New-Item -ItemType Directory vscode\bin
-Copy-Item target\debug\crafthub-teams.exe vscode\bin
+Copy-Item target\debug\rusty-365-teams.exe vscode\bin
 code --extensionDevelopmentPath="$pwd\vscode"
 ```
 
-Set `crafthub.teams.demo` to `true` for sample Teams data.
+Set `rusty365.teams.demo` to `true` for sample Teams data.
+
+To install it instead, pack it into one file. VS Code reads this file as an extension:
+
+```powershell
+cargo build --release
+npm run package:vsix      # makes dist\rusty-365-win32-x64.vsix
+code --install-extension dist\rusty-365-win32-x64.vsix
+```
 
 ## Folders
 
@@ -69,15 +75,17 @@ Set `crafthub.teams.demo` to `true` for sample Teams data.
 | `hub/web` | The window, the editor page and the Teams page |
 | `hub/crates` | The Windows app, our own editors and the Teams program |
 | `hub/vscode` | The VS Code extension |
-| `hub/vendor` | Copies of the projects that CraftHub builds on |
+| `hub/vendor` | Copies of the projects that Rusty 365 builds on |
 | `hub/scripts` | Build scripts |
 
 ## Limits
 
 - The Teams part uses the services behind the Teams web app, not a public Microsoft API. They can change, and your organisation may not allow it.
 - Password-protected Hangul files open, but cannot be saved.
+- Files that a sensitivity label encrypts cannot be edited here. The app says so and offers to open them in their own app, such as PowerPoint. Labels without encryption do not matter.
+- PowerPoint files with a password also open only in their own app.
 - Text recognition (OCR) in PDF files is not included.
 
 ## Licence
 
-[NOTICE.md](NOTICE.md) lists the projects CraftHub builds on. CraftHub is not affiliated with Microsoft.
+[NOTICE.md](NOTICE.md) lists the projects Rusty 365 builds on. Rusty 365 is not affiliated with Microsoft.

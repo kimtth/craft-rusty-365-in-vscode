@@ -22,7 +22,7 @@ function edit(file, pairs) {
 }
 
 /** Reads `window.pageFonts`, a list of `{ name, bytes, scripts }`, and empties it. */
-const READER = `/// Fonts of this computer that the page read for the document (\`web/fonts.js\` in CraftHub).
+const READER = `/// Fonts of this computer that the page read for the document (\`web/fonts.js\` in Rusty 365).
 /// The last part names the scripts that every text may fall back to the font for.
 fn page_fonts() -> Vec<(String, Vec<u8>, String)> {
     use web_sys::wasm_bindgen::{JsCast as _, JsValue};

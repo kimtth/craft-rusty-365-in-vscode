@@ -1,5 +1,5 @@
 /**
- * Builds the web part of CraftHub into dist/web. The desktop app and the VS Code extension both
+ * Builds the web part of Rusty 365 into dist/web. The desktop app and the VS Code extension both
  * serve that folder.
  *
  *   node scripts/build-web.mjs                 every part
@@ -140,13 +140,13 @@ async function rhwp() {
   }
   // The studio's own change event leaves out what the user types, so its unsaved mark reports instead.
   const changes = {
-    name: 'crafthub-changes',
+    name: 'rusty-365-changes',
     enforce: 'pre',
     transform(code, id) {
       if (!/core[\\/]document-dirty-state\.ts$/.test(id)) return null
       const mark = 'markDirty(reason?: string): void {'
       if (!code.includes(mark)) throw new Error('rhwp changed: review the change event')
-      return code.replace(mark, `${mark} window.dispatchEvent(new Event('crafthub:changed'));`)
+      return code.replace(mark, `${mark} window.dispatchEvent(new Event('rusty-365:changed'));`)
     },
   }
   const { build } = await import('vite')
@@ -190,7 +190,7 @@ async function rhwp() {
  * shape and stop with an error. This keeps that part from starting. The AI menus stay off.
  */
 const DRAWIO_START = `
-// CraftHub
+// Rusty 365
 {
   let routing
   Object.defineProperty(window, 'LibavoidRouting', {

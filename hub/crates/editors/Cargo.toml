@@ -1,6 +1,6 @@
 [package]
 name = "hub-editors"
-description = "Markdown, HTML, mind map and whiteboard editors for CraftHub, built for the browser"
+description = "Markdown, HTML, mind map and whiteboard editors for Rusty 365, built for the browser"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"

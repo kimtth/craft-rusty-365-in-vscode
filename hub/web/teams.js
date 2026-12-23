@@ -15,7 +15,7 @@ const EMOJI = [
   '😀', '😂', '😊', '😍', '😎', '🤔', '😅', '😢', '😭', '😡', '🙏', '👍',
   '👏', '🙌', '💪', '🎉', '🔥', '✅', '❌', '⭐', '💡', '📌', '❤️', '👀',
 ]
-const PALETTE = ['#8e4a6b', '#6b5aa8', '#3d6e8f', '#4a7c59', '#a0623b', '#7a6a3a', '#a04a52', '#4f6f9f']
+const PALETTE = ['#255a83', '#0061b6', '#386483', '#286653', '#91502d', '#635933', '#994256', '#126778']
 const PRESENCE = {
   Available: 'available', AvailableIdle: 'available', Away: 'away', BeRightBack: 'away',
   Busy: 'busy', BusyIdle: 'busy', DoNotDisturb: 'busy',
@@ -103,6 +103,7 @@ const choices = (list) => list.map(([value, textContent]) => h('option', { value
 let me = null
 let sidebar = { chats: [], teams: [] }
 let presence = {}
+let activity = []
 let open = null
 let limit = PAGE
 let messages = []
@@ -110,7 +111,7 @@ let context = null
 let mentions = []
 let attachments = []
 let important = false
-let view = ['teams', 'calendar'].includes(query.get('view')) ? query.get('view') : 'chat'
+let view = ['activity', 'teams', 'calendar'].includes(query.get('view')) ? query.get('view') : 'chat'
 let listing = false
 let reported = ''
 const drafts = new Map()
@@ -203,8 +204,9 @@ function passesFilters(chat) {
 const searching = () => $('#search').value.trim()
 
 function drawList() {
-  if (searching()) return
-  $('#list').replaceChildren(...(view === 'teams' ? teamRows() : chatRows()))
+  // In the Teams view the search box narrows the list; in chat it shows message results instead.
+  if (view === 'chat' && searching()) return
+  $('#list').replaceChildren(...{ activity: activityRows, teams: teamRows, chat: chatRows }[view]?.() ?? [])
 }
 
 function toggleSection(key) {
@@ -264,14 +266,21 @@ function chatMenu(chat, anchor) {
   menu(anchor, [
     ['keep', chat.pinned ? t('고정 해제') : t('고정'), act('pinChat', { on: !chat.pinned })],
     [chat.muted ? 'notifications' : 'notifications_off', chat.muted ? t('알림 켜기') : t('알림 끄기'), act('mute', { on: !chat.muted })],
-    ['mail', t('읽지 않음으로 표시'), act('markUnread')],
+    chat.unread ? ['done_all', t('읽음으로 표시'), act('markRead')] : ['mail', t('읽지 않음으로 표시'), act('markUnread')],
   ])
 }
 
 function teamRows() {
-  if (sidebar.teams.length === 0) return [h('p.quiet.none', { textContent: t('팀이 없습니다.') })]
-  return sidebar.teams.flatMap((team) => {
-    const key = `team:${team.id}`
+  const needle = searching().toLowerCase()
+  const matches = (name) => name.toLowerCase().includes(needle)
+  // A team found by its own name keeps all its channels.
+  const teams = sidebar.teams
+    .map((team) => (matches(team.name) ? team : { ...team, channels: team.channels.filter((channel) => matches(channel.name)) }))
+    .filter((team) => matches(team.name) || team.channels.length)
+  if (teams.length === 0) return [h('p.quiet.none', { textContent: t('팀이 없습니다.') })]
+  return teams.flatMap((team) => {
+    // Found teams start open, whatever was collapsed before.
+    const key = `${needle ? 'found' : 'team'}:${team.id}`
     const unread = team.channels.some((channel) => channel.unread)
     const head = sectionHead(
       key,
@@ -285,7 +294,12 @@ function teamRows() {
 function channelRow(channel) {
   return h(
     `div.item.channel${open === channel.id ? '.selected' : ''}${channel.unread ? '.unread' : ''}`,
-    {},
+    {
+      contextmenu: (event) => {
+        event.preventDefault()
+        if (channel.unread) menu(pointAt(event), [['done_all', t('읽음으로 표시'), attempt(() => call('markRead', { conversation: channel.id }))]])
+      },
+    },
     h(
       'button.row',
       { type: 'button', click: attempt(() => openConversation(channel.id)), 'aria-current': String(open === channel.id) },
@@ -296,13 +310,65 @@ function channelRow(channel) {
   )
 }
 
+// Activity: what Teams tells the user about
+
+const ACTIVITY = {
+  mention: ['alternate_email', '멘션'], reaction: ['mood', '받은 반응'], reply: ['reply', '답장'],
+  call: ['call_missed', '통화'], meeting: ['calendar_month', '일정'], other: ['notifications', '알림'],
+}
+
+function activityRows() {
+  if (activity.length === 0) return [h('p.quiet.none', { textContent: t('새 알림이 없습니다.') })]
+  return activity.map((item) => {
+    const [picture, label] = ACTIVITY[item.kind]
+    const place = item.topic || conversation(item.conversation)?.title
+    const name = item.name ?? 'Teams'
+    return h(
+      `div.item.activity${item.read ? '' : '.unread'}`,
+      {},
+      h(
+        'button.row',
+        { type: 'button', click: attempt(() => openActivity(item)) },
+        avatar(name, { id: item.user }),
+        h(
+          'span.text',
+          {},
+          h('span.line', {}, h('span.name', { textContent: name }), h('time', { textContent: when(item.at) })),
+          h('span.line.what', {}, icon(picture), h('span.preview', { textContent: place ? `${t(label)} · ${place}` : t(label) }), !item.read && h('span.dot')),
+          item.preview && h('span.preview', { textContent: item.preview }),
+        ),
+      ),
+    )
+  })
+}
+
+async function openActivity(item) {
+  const read = item.read ? null : call('readActivity', { id: item.id })
+  if (conversation(item.conversation)) {
+    await openConversation(item.conversation)
+    document.querySelector(`[data-message="${CSS.escape(item.message ?? '')}"]`)?.scrollIntoView({ block: 'center' })
+  } else if (item.kind === 'meeting') {
+    toParent({ type: 'view', view: 'calendar' })
+    await setView('calendar')
+  } else if (/^https?:/i.test(item.url ?? '')) toParent({ type: 'openUrl', url: item.url })
+  await read
+}
+
+async function loadActivity() {
+  activity = await call('activity')
+  reportUnread()
+  if (view === 'activity') drawList()
+}
+
 function reportUnread() {
+  const news = activity.filter((item) => !item.read).length
   const chats = sidebar.chats.filter((chat) => chat.unread && !chat.muted).length
   const teams = sidebar.teams.flatMap((team) => team.channels).filter((channel) => channel.unread).length
-  const key = `${chats}/${teams}`
+  $('#mark-read').hidden = !{ activity: news, teams, chat: sidebar.chats.some((chat) => chat.unread) }[view]
+  const key = `${chats}/${teams}/${news}`
   if (key === reported) return
   reported = key
-  toParent({ type: 'unread', chats, teams })
+  toParent({ type: 'unread', chats, teams, activity: news })
 }
 
 async function loadSidebar() {
@@ -328,7 +394,7 @@ async function loadPresence() {
 
 async function searchMessages() {
   const text = searching()
-  if (!text) return drawList()
+  if (!text || view !== 'chat') return drawList()
   const hits = await call('search', { query: text })
   $('#list').replaceChildren(
     h('p.quiet.none', { textContent: t('검색 결과 {n}개', { n: hits.length }) }),
@@ -343,7 +409,16 @@ async function searchMessages() {
   )
 }
 
-$('#search').addEventListener('input', () => searching() || drawList())
+$('#mark-read').addEventListener('click', attempt(async () => {
+  $('#mark-read').disabled = true
+  try {
+    if (view === 'activity') await call('readActivity')
+    else await call('markAllRead', { channels: view === 'teams' })
+  } finally {
+    $('#mark-read').disabled = false
+  }
+}))
+$('#search').addEventListener('input', () => drawList())
 $('#search').addEventListener('change', attempt(searchMessages))
 $('#find').addEventListener('click', () => {
   const on = $('#search-box').hidden
@@ -380,6 +455,7 @@ const kindOf = (id) => (conversation(id)?.channel ? 'teams' : 'chat')
 /** Keeps a conversation of the current view open. */
 async function ensureOpen() {
   if (view === 'calendar') return
+  if (view === 'activity') return drawHeader()
   if (open && conversation(open) && kindOf(open) === view) return
   const last = localStorage.getItem('teams.last')
   const first = view === 'teams' ? sidebar.teams.flatMap((team) => team.channels)[0] : sidebar.chats[0]
@@ -485,6 +561,7 @@ function drawMessages(list) {
     }
     if (message.event) nodes.push(h('p.event', { textContent: `${message.event} · ${clock.format(date)}` }))
     else nodes.push(channel ? drawPost(message) : drawBubble(message, joins(before, message)))
+    nodes.at(-1).dataset.message = message.id
     before = message
   }
   return nodes
@@ -503,11 +580,11 @@ function drawBubble(message, grouped) {
   return h(
     `div.msg${message.mine ? '.mine' : ''}${grouped ? '.grouped' : ''}`,
     {},
-    !message.mine && (grouped ? h('span.avatar.s28.gap') : avatar(message.sender ?? '?', { ...personOf(message), size: 28 })),
+    !message.mine && (grouped ? h('span.avatar.s28.gap') : avatar(message.sender ?? t('알 수 없는 사용자'), { ...personOf(message), size: 28 })),
     h(
       'div.column',
       {},
-      !message.mine && !grouped && h('div.meta', {}, h('strong', { textContent: message.sender ?? '' }), h('time', { textContent: clock.format(new Date(message.at)) })),
+      !message.mine && !grouped && h('div.meta', {}, h('strong', { textContent: message.sender ?? t('알 수 없는 사용자') }), h('time', { textContent: clock.format(new Date(message.at)) })),
       h('div.wrap', {}, bubble, !message.deleted && drawStrip(message)),
       reactionRow(message),
     ),
@@ -521,8 +598,8 @@ function drawPost(message) {
     h(
       'header',
       {},
-      avatar(message.sender ?? '?', { ...personOf(message), size: 28 }),
-      h('strong', { textContent: message.sender ?? '' }),
+      avatar(message.sender ?? t('알 수 없는 사용자'), { ...personOf(message), size: 28 }),
+      h('strong', { textContent: message.sender ?? t('알 수 없는 사용자') }),
       h('time', { textContent: moment.format(new Date(message.at)) }),
       !message.deleted && marksOf(message),
     ),
@@ -556,7 +633,9 @@ function drawContent(message) {
     ...message.quotes.map((quote) => h('blockquote', {}, h('strong', { textContent: quote.sender ?? '' }), h('span', { textContent: ` ${quote.text}` }))),
     message.subject && h('h3.subject', { textContent: message.subject }),
     // The service cleaned this HTML; the page's own policy also blocks scripts and remote pictures.
-    h('div.body', { innerHTML: message.html }),
+    message.empty
+      ? h('p.quiet', { textContent: t('여기서 표시할 수 없는 메시지입니다. Teams에서 확인하세요.') })
+      : h('div.body', { innerHTML: message.html }),
     ...message.images.map(drawImage),
     ...message.files.map(drawFile),
   ].filter(Boolean)
@@ -1165,16 +1244,25 @@ for (const button of document.querySelectorAll('[data-mode]')) {
 function drawView() {
   $('#chat').hidden = view === 'calendar'
   $('#calendar').hidden = view !== 'calendar'
-  $('#title').textContent = view === 'teams' ? t('팀') : t('채팅')
+  $('#title').textContent = { activity: t('알림'), teams: t('팀') }[view] ?? t('채팅')
+  $('#find').hidden = view === 'activity'
+  if (view === 'activity') $('#search-box').hidden = true
+  const searchName = view === 'teams' ? t('팀 검색') : t('메시지 검색')
+  $('#search').placeholder = $('#search').ariaLabel = $('#find').title = $('#find').ariaLabel = searchName
   $('#filter').hidden = $('#new-chat').hidden = view !== 'chat'
+  reportUnread()
   $('#filters').hidden = view !== 'chat' || $('#filter').ariaPressed !== 'true'
 }
 
 async function setView(next, id = null) {
   $('#dialog').close()
+  // The search box means something else in each view.
+  if (next !== view) $('#search').value = ''
   view = next
   drawView()
   if (view === 'calendar') return loadCalendar()
+  // The list comes first: opening a conversation is up to the user.
+  if (view === 'activity') listing = true
   drawList()
   if (id && conversation(id)) await openConversation(id)
   else await ensureOpen()
@@ -1188,8 +1276,34 @@ function fitWidth() {
 }
 window.addEventListener('resize', fitWidth)
 
+// Organizations. Choosing another one restarts the Teams service, so the page starts over too.
+
+let orgs = []
+
+async function loadOrgs() {
+  orgs = await call('orgs')
+  $('#org').hidden = orgs.length < 2
+  $('#org').textContent = orgs.find((org) => org.active)?.name ?? t('조직 전환')
+}
+
+$('#org').addEventListener('click', () =>
+  menu(
+    $('#org'),
+    orgs.map((org) => [org.active ? 'check' : 'domain', org.name, attempt(() => !org.active && call('switchOrg', { id: org.id }))]),
+  ),
+)
+
+function restart() {
+  // Time for the old service to end, so the next request starts a new one.
+  setTimeout(() => {
+    const address = new URL(location.href)
+    address.searchParams.set('view', view)
+    location.replace(address)
+  }, 1000)
+}
+
 const CONNECTIONS = {
-  connecting: 'Teams에 연결하는 중…',
+  connecting: 'Teams에 연결하는 중… 처음에는 몇 분 걸릴 수 있습니다',
   signIn: '로그인이 필요합니다',
   offline: '오프라인: 저장된 내용만 보입니다',
 }
@@ -1201,7 +1315,9 @@ async function connected(name) {
   const state = await call('state')
   me = state.me
   $('#demo').hidden = !state.demo
+  await loadOrgs()
   await loadSidebar()
+  await loadActivity()
   if (name !== 'connected') return
   if (view === 'calendar') await loadCalendar()
   await loadPresence()
@@ -1221,7 +1337,10 @@ let typingTimer
 
 const EVENTS = {
   connection: attempt(connected),
+  orgs: attempt(loadOrgs),
+  orgSwitched: restart,
   sidebar: settled(loadSidebar),
+  activity: settled(loadActivity),
   messages: (id) => id === open && refreshMessages(),
   presence: settled(loadPresence),
   calendar: settled(() => view === 'calendar' && loadCalendar()),

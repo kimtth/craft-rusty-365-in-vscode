@@ -903,7 +903,7 @@ fn write(original: Option<&[u8]>, content: &[u8]) -> zip::result::ZipResult<Vec<
         for (name, value) in [
             (
                 "metadata.json",
-                json!({ "creator": { "name": "CraftHub", "version": env!("CARGO_PKG_VERSION") } }),
+                json!({ "creator": { "name": "Rusty 365", "version": env!("CARGO_PKG_VERSION") } }),
             ),
             ("manifest.json", json!({ "file-entries": entries })),
         ] {

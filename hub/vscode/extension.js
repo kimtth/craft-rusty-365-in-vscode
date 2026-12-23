@@ -1,5 +1,5 @@
 // @ts-check
-/** CraftHub in VS Code: one custom editor for every document format, and Teams. */
+/** Rusty 365 in VS Code: one custom editor for every document format, and Teams. */
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const http = require('node:http')
@@ -120,7 +120,7 @@ async function showPage(webview, server, page) {
   <style nonce="${nonce}">html, body { margin: 0; padding: 0; height: 100%; overflow: hidden } iframe { border: 0; width: 100%; height: 100%; display: block }</style>
 </head>
 <body>
-  <iframe src="${address}" title="CraftHub" allow="clipboard-read; clipboard-write"></iframe>
+  <iframe src="${address}" title="Rusty 365" allow="clipboard-read; clipboard-write"></iframe>
   <script nonce="${nonce}">
     const host = acquireVsCodeApi()
     const frame = document.querySelector('iframe')
@@ -137,7 +137,7 @@ async function showPage(webview, server, page) {
 }
 
 const nameOf = (uri) => path.posix.basename(uri.path)
-const showError = (error) => void vscode.window.showErrorMessage(`CraftHub: ${error?.message ?? error}`)
+const showError = (error) => void vscode.window.showErrorMessage(`Rusty 365: ${error?.message ?? error}`)
 
 class Document {
   constructor(uri, bytes) {
@@ -179,6 +179,10 @@ class Editors {
         // VS Code clears the mark itself after a save.
         if (message.dirty) this.changed.fire({ document })
         return
+      case 'openOutside':
+        return void (await vscode.env.openExternal(document.uri))
+      case 'reveal':
+        return void (await vscode.commands.executeCommand('revealFileInOS', document.uri))
       case 'failed': {
         const error = new Error(`${nameOf(document.uri)}: ${message.error}`)
         const waiting = document.waiting.splice(0)
@@ -264,7 +268,7 @@ class Teams {
 
   request(request) {
     if (!this.service) {
-      const demo = vscode.workspace.getConfiguration('crafthub').get('teams.demo')
+      const demo = vscode.workspace.getConfiguration('rusty365').get('teams.demo')
       const service = spawn(this.program, demo ? ['--demo'] : [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
       const ended = () => {
         if (this.service !== service) return
@@ -330,27 +334,27 @@ async function createDocument(web) {
   const blank = path.join(web, 'blank', `blank.${format.extension}`)
   // Formats without a blank file start from empty bytes; their editors fill them.
   await vscode.workspace.fs.writeFile(target, fs.existsSync(blank) ? fs.readFileSync(blank) : new Uint8Array())
-  await vscode.commands.executeCommand('vscode.openWith', target, 'crafthub.document')
+  await vscode.commands.executeCommand('vscode.openWith', target, 'rusty365.document')
 }
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
   const web = context.asAbsolutePath('web')
   const server = new PageServer(web)
-  const teams = new Teams(context.asAbsolutePath(path.join('bin', 'crafthub-teams.exe')), vscode.Uri.joinPath(context.globalStorageUri, 'downloads'), server)
+  const teams = new Teams(context.asAbsolutePath(path.join('bin', 'rusty-365-teams.exe')), vscode.Uri.joinPath(context.globalStorageUri, 'downloads'), server)
   const options = { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false }
   const teamsPanel = async (view) => {
-    const panel = vscode.window.createWebviewPanel('crafthub.teams', view === 'calendar' ? '일정' : 'Teams', vscode.ViewColumn.Active, { retainContextWhenHidden: true })
+    const panel = vscode.window.createWebviewPanel('rusty365.teams', view === 'calendar' ? '일정' : 'Teams', vscode.ViewColumn.Active, { retainContextWhenHidden: true })
     await teams.show(panel.webview, view, (dispose) => panel.onDidDispose(dispose))
   }
   context.subscriptions.push(
     server,
     teams,
     // One provider each: VS Code sends a provider's changes only to its own documents.
-    vscode.window.registerCustomEditorProvider('crafthub.document', new Editors(server), options),
-    vscode.window.registerCustomEditorProvider('crafthub.source', new Editors(server), options),
+    vscode.window.registerCustomEditorProvider('rusty365.document', new Editors(server), options),
+    vscode.window.registerCustomEditorProvider('rusty365.source', new Editors(server), options),
     vscode.window.registerWebviewViewProvider(
-      'crafthub.teamsView',
+      'rusty365.teamsView',
       {
         resolveWebviewView: (view) =>
           teams.show(
@@ -362,9 +366,10 @@ function activate(context) {
       },
       { webviewOptions: { retainContextWhenHidden: true } },
     ),
-    vscode.commands.registerCommand('crafthub.openTeams', () => teamsPanel('chat').catch(showError)),
-    vscode.commands.registerCommand('crafthub.openCalendar', () => teamsPanel('calendar').catch(showError)),
-    vscode.commands.registerCommand('crafthub.newDocument', () => createDocument(web).catch(showError)),
+    vscode.commands.registerCommand('rusty365.openTeams', () => teamsPanel('chat').catch(showError)),
+    vscode.commands.registerCommand('rusty365.openActivity', () => teamsPanel('activity').catch(showError)),
+    vscode.commands.registerCommand('rusty365.openCalendar', () => teamsPanel('calendar').catch(showError)),
+    vscode.commands.registerCommand('rusty365.newDocument', () => createDocument(web).catch(showError)),
   )
 }
 

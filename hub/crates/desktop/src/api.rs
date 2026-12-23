@@ -64,6 +64,9 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
+/// Files that Office or a PDF reader opens when Rusty 365 cannot.
+const OFFICE: [&str; 13] = ["docx", "dotx", "doc", "odt", "rtf", "xlsx", "xltx", "xls", "ods", "pptx", "potx", "ppsx", "pdf"];
+
 fn decode(text: &str) -> String {
     percent_decode_str(&text.replace('+', " "))
         .decode_utf8_lossy()
@@ -243,6 +246,16 @@ impl Api {
                     .spawn()?;
                 Value::Null
             }
+            // The program that Windows opens this kind of file with. Only documents: this must never start a program.
+            "open-outside" => {
+                let path = Path::new(value("path")?);
+                let extension = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+                if !OFFICE.contains(&extension.as_str()) || !path.is_file() {
+                    bail!("this file cannot be opened: {}", path.display());
+                }
+                open::that_detached(path)?;
+                Value::Null
+            }
             "read" => {
                 let path = Path::new(value("path")?);
                 let bytes =
@@ -289,7 +302,7 @@ impl Api {
                     .unwrap_or_default();
                 chosen(
                     rfd::FileDialog::new()
-                        .add_filter("CraftHub", &extensions)
+                        .add_filter("Rusty 365", &extensions)
                         .pick_file(),
                 )
             }
@@ -341,7 +354,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("crafthub-{name}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("rusty-365-{name}-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         folder
     }

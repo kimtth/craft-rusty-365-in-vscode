@@ -1,6 +1,12 @@
 /** The words of the editor page and its tools. The Korean text is the key. */
 export default {
   en: {
+    '보호된 파일입니다': 'This file is protected',
+    '{name}은(는) 민감도 레이블로 암호화되어 있습니다. 권한은 Microsoft 365 앱에서만 확인할 수 있습니다.': '{name} is encrypted by its sensitivity label. Only the Microsoft 365 apps can check your permission.',
+    '암호가 걸린 파일입니다': 'This file has a password',
+    '{name}은(는) 여기서 열 수 없습니다. 원래 앱에서 암호를 입력하세요.': '{name} cannot be opened here. Enter the password in its own app.',
+    '폴더에서 보기': 'Show in folder',
+    '원래 앱에서 열기': 'Open in its own app',
     확인: 'OK', '다른 색': 'Other color', '원래 색': 'Original color', '실행 취소': 'Undo', '다시 실행': 'Redo', 축소: 'Zoom out', 확대: 'Zoom in',
     '화면에 맞추기': 'Fit to window', '이전 쪽': 'Previous page', '다음 쪽': 'Next page', '쪽 추가': 'Add page', '{n}쪽': 'Page {n}',
     링크: 'Link', '링크 주소': 'Link address', 나란히: 'Split', 미리보기: 'Preview', 편집: 'Edit', 소스: 'Source',
@@ -17,6 +23,12 @@ export default {
     '저장한 내용을 다시 열 수 없어 원본을 그대로 두었습니다.': 'The saved copy could not be opened again, so the original was left as it is.',
   },
   ja: {
+    '보호된 파일입니다': '保護されたファイルです',
+    '{name}은(는) 민감도 레이블로 암호화되어 있습니다. 권한은 Microsoft 365 앱에서만 확인할 수 있습니다.': '{name} は秘密度ラベルによって暗号化されています。アクセス権は Microsoft 365 アプリでのみ確認できます。',
+    '암호가 걸린 파일입니다': 'パスワード付きのファイルです',
+    '{name}은(는) 여기서 열 수 없습니다. 원래 앱에서 암호를 입력하세요.': '{name} はここでは開けません。元のアプリでパスワードを入力してください。',
+    '폴더에서 보기': 'フォルダーで表示',
+    '원래 앱에서 열기': '元のアプリで開く',
     확인: 'OK', '다른 색': 'その他の色', '원래 색': '元の色', '실행 취소': '元に戻す', '다시 실행': 'やり直し', 축소: '縮小', 확대: '拡大',
     '화면에 맞추기': '画面に合わせる', '이전 쪽': '前のページ', '다음 쪽': '次のページ', '쪽 추가': 'ページを追加', '{n}쪽': '{n} ページ',
     링크: 'リンク', '링크 주소': 'リンク先', 나란히: '並べる', 미리보기: 'プレビュー', 편집: '編集', 소스: 'ソース',

@@ -1,12 +1,14 @@
 //! JSON shapes the window reads. Message HTML comes from other people, so it is cleaned here.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use chatsvc::CalendarEvent;
+use chatsvc::{ActivityItem, ActivitySnapshot, CalendarEvent};
+use chrono::DateTime;
 use regex::Regex;
 use serde_json::{Value, json};
-use store::{ChatRecord, MessageRecord, Sidebar};
+use store::{ChatRecord, MessageRecord, Sidebar, UNKNOWN_USER_NAME};
+use teams_core::roster_event::roster_event;
 use teams_core::{ChatFolder, FolderKind};
 
 static CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
@@ -21,28 +23,49 @@ static CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
 static EMOJI: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)<emoji\b[^>]*?\balt="([^"]*)"[^>]*>(?:\s*</emoji>)?"#).expect("valid pattern")
 });
+static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new("<[^>]*>|&nbsp;").expect("valid pattern"));
 
 pub fn clean_html(html: &str) -> String {
     CLEANER.clean(&EMOJI.replace_all(html, "$1")).to_string()
 }
 
-pub fn message(record: &MessageRecord, me: Option<&str>, saved: bool, pinned: bool) -> Value {
+/// People a message shows but does not name. Teams often leaves out guests and people of other organizations.
+pub fn unnamed_people(record: &MessageRecord) -> Vec<String> {
+    let mut people: Vec<String> = record.sender_id.iter().filter(|_| record.sender_name.is_none()).cloned().collect();
+    if let Some(roster) = roster_event(record) {
+        people.extend(roster.initiator_id.filter(|_| roster.initiator_name.is_none()));
+        people.extend(roster.member_ids.into_iter().zip(roster.member_names).filter(|(_, name)| name.is_none()).map(|(id, _)| id));
+    }
+    people
+}
+
+/// `names` has the people that `unnamed_people` asked for, as far as they are known.
+pub fn message(record: &MessageRecord, me: Option<&str>, names: &HashMap<String, String>, saved: bool, pinned: bool) -> Value {
     let mut html = if record.deleted { String::new() } else { clean_html(&record.body_html) };
     let mut event = None;
-    if html.trim().is_empty() && !record.deleted {
-        let text = teams_core::readable_text(record);
-        if record.sender_id.is_none() || record.call_event_json.is_some() {
-            event = Some(text);
-        } else {
-            html = ammonia::clean_text(&text);
-        }
+    if let Some(roster) = roster_event(record) {
+        event = Some(roster.text(|id, name| {
+            name.or_else(|| names.get(id?).map(String::as_str)).unwrap_or(UNKNOWN_USER_NAME).to_owned()
+        }));
+    } else if record.call_event_json.is_some() {
+        event = Some(teams_core::readable_text(record));
+    } else if html.trim().is_empty() && !record.deleted {
+        html = ammonia::clean_text(&teams_core::copy_text(record));
     }
+    let (images, files, quotes) = (teams_core::images(record), teams_core::files(record), teams_core::quotes(record));
+    let empty = event.is_none()
+        && !record.deleted
+        && record.subject.is_none()
+        && images.is_empty()
+        && files.is_empty()
+        && quotes.is_empty()
+        && TAG.replace_all(&html, "").trim().is_empty();
     let mine = me.is_some_and(|me| teams_core::can_edit(record, me));
     json!({
         "id": record.message_id,
         "root": record.reply_to_id,
         "senderId": record.sender_id,
-        "sender": record.sender_name,
+        "sender": record.sender_name.as_ref().or_else(|| names.get(record.sender_id.as_ref()?)),
         "at": record.created_at,
         "edited": record.edited_at.is_some(),
         "deleted": record.deleted,
@@ -51,19 +74,20 @@ pub fn message(record: &MessageRecord, me: Option<&str>, saved: bool, pinned: bo
         "html": html,
         "text": teams_core::copy_text(record),
         "event": event,
+        "empty": empty,
         "mine": mine,
         "saved": saved,
         "pinned": pinned,
         "reactions": teams_core::reaction_summaries(record, me).into_iter()
             .map(|reaction| json!({ "emoji": reaction.emoji, "count": reaction.count, "mine": reaction.mine }))
             .collect::<Vec<_>>(),
-        "images": teams_core::images(record).into_iter()
+        "images": images.into_iter()
             .map(|image| json!({ "id": image.id, "url": image.url, "width": image.width, "height": image.height, "alt": image.alt }))
             .collect::<Vec<_>>(),
-        "files": teams_core::files(record).into_iter()
+        "files": files.into_iter()
             .map(|file| json!({ "name": file.name, "size": file.size, "url": file.open_url }))
             .collect::<Vec<_>>(),
-        "quotes": teams_core::quotes(record).into_iter()
+        "quotes": quotes.into_iter()
             .map(|quote| json!({ "id": quote.message_id, "sender": quote.sender_name, "text": quote.preview }))
             .collect::<Vec<_>>(),
     })
@@ -111,6 +135,40 @@ pub fn sidebar(sidebar: &Sidebar, folders: &[ChatFolder], me: Option<&str>) -> V
     })
 }
 
+fn activity_kind(item: &ActivityItem) -> &'static str {
+    let subtype = item.activity_subtype.to_lowercase();
+    match item.activity_type.as_str() {
+        kind if kind.starts_with("mention") => "mention",
+        kind if kind.starts_with("reaction") => "reaction",
+        kind if kind.starts_with("reply") => "reply",
+        "call" => "call",
+        _ if subtype.contains("meeting") && !subtype.contains("recap") => "meeting",
+        _ => "other",
+    }
+}
+
+/// What Teams tells the user about, newest first.
+pub fn activity(feed: &ActivitySnapshot) -> Value {
+    feed.items
+        .iter()
+        .map(|item| {
+            json!({
+                "id": item.message_id,
+                "kind": activity_kind(item),
+                "user": item.source_user_id.as_deref().map(chatsvc::graph_events::user_id),
+                "name": Some(item.source_user_name.as_str()).filter(|name| !name.is_empty()).or(item.source_app_name.as_deref()),
+                "topic": item.thread_topic,
+                "preview": item.preview,
+                "at": DateTime::from_timestamp_millis(item.timestamp_ms),
+                "read": feed.is_read(item),
+                "conversation": item.source_thread_id,
+                "message": item.source_message_id,
+                "url": item.tap_url,
+            })
+        })
+        .collect()
+}
+
 pub fn calendar_event(event: &CalendarEvent) -> Value {
     json!({
         "id": event.object_id,
@@ -145,5 +203,32 @@ mod tests {
         );
         assert!(html.contains("<at>Alex</at>") && html.contains('🙂'), "{html}");
         assert!(!html.contains("bad()") && !html.contains("onclick"), "{html}");
+    }
+
+    #[test]
+    fn a_guest_who_joins_shows_as_an_event_with_a_name() {
+        let record = MessageRecord {
+            call_event_json: Some(
+                json!({ "roster": {
+                    "change": "Added", "initiator_id": "ann", "initiator_name": "Ann", "member_ids": ["guest"], "member_names": [null],
+                } })
+                .to_string(),
+            ),
+            ..MessageRecord::default()
+        };
+        assert_eq!(unnamed_people(&record), ["guest"]);
+        let names = HashMap::from([("guest".to_owned(), "Gil".to_owned())]);
+        assert_eq!(message(&record, None, &names, false, false)["event"], "Ann added Gil to the chat.");
+        assert_eq!(message(&record, None, &HashMap::new(), false, false)["event"], "Ann added Unknown User to the chat.");
+    }
+
+    #[test]
+    fn a_message_with_nothing_to_show_says_so_and_keeps_its_sender() {
+        let record = MessageRecord { sender_id: Some("guest".into()), body_html: "<p>&nbsp;</p>".into(), ..MessageRecord::default() };
+        let names = HashMap::from([("guest".to_owned(), "Gil".to_owned())]);
+        let shown = message(&record, None, &names, false, false);
+        assert_eq!((&shown["empty"], &shown["sender"]), (&json!(true), &json!("Gil")));
+        let written = MessageRecord { body_html: "<p>Hi</p>".into(), ..record };
+        assert_eq!(message(&written, None, &names, false, false)["empty"], false);
     }
 }

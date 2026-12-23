@@ -1,13 +1,14 @@
 {
-  "name": "crafthub",
-  "displayName": "CraftHub",
+  "name": "rusty-365",
+  "displayName": "Rusty 365",
   "description": "Word, Excel, PowerPoint, PDF, 한글, 마인드맵, 다이어그램, 화이트보드를 편집하고 Teams 채팅과 일정을 함께 봅니다.",
   "version": "0.1.0",
-  "publisher": "crafthub",
+  "publisher": "rusty-365",
   "private": true,
   "license": "SEE LICENSE IN NOTICE.md",
   "engines": { "vscode": "^1.95.0" },
   "categories": ["Visualization", "Other"],
+  "icon": "icon.png",
   "main": "./extension.js",
   "activationEvents": [],
   "capabilities": {
@@ -16,14 +17,15 @@
   },
   "contributes": {
     "commands": [
-      { "command": "crafthub.newDocument", "title": "새 문서", "category": "CraftHub" },
-      { "command": "crafthub.openTeams", "title": "Teams 채팅 열기", "category": "CraftHub" },
-      { "command": "crafthub.openCalendar", "title": "일정 열기", "category": "CraftHub" }
+      { "command": "rusty365.newDocument", "title": "새 문서", "category": "Rusty 365" },
+      { "command": "rusty365.openTeams", "title": "Teams 채팅 열기", "category": "Rusty 365" },
+      { "command": "rusty365.openActivity", "title": "Teams 알림 열기", "category": "Rusty 365" },
+      { "command": "rusty365.openCalendar", "title": "일정 열기", "category": "Rusty 365" }
     ],
     "configuration": {
-      "title": "CraftHub",
+      "title": "Rusty 365",
       "properties": {
-        "crafthub.teams.demo": {
+        "rusty365.teams.demo": {
           "type": "boolean",
           "default": false,
           "description": "Teams에 로그인하지 않고 예제 데이터를 보여 줍니다. 바꾼 뒤 창을 다시 불러오세요."
@@ -32,8 +34,8 @@
     },
     "customEditors": [
       {
-        "viewType": "crafthub.document",
-        "displayName": "CraftHub",
+        "viewType": "rusty365.document",
+        "displayName": "Rusty 365",
         "selector": [
           { "filenamePattern": "*.{docx,docm,dotx,doc,odt,rtf}" },
           { "filenamePattern": "*.{xlsx,xlsm,xltx,xls,ods}" },
@@ -43,17 +45,17 @@
         "priority": "default"
       },
       {
-        "viewType": "crafthub.source",
-        "displayName": "CraftHub 편집기와 미리보기",
+        "viewType": "rusty365.source",
+        "displayName": "Rusty 365 편집기와 미리보기",
         "selector": [{ "filenamePattern": "*.{md,markdown,html,htm,csv}" }],
         "priority": "option"
       }
     ],
     "viewsContainers": {
-      "activitybar": [{ "id": "crafthub", "title": "CraftHub Teams", "icon": "teams.svg" }]
+      "activitybar": [{ "id": "rusty-365", "title": "Rusty 365 Teams", "icon": "teams.svg" }]
     },
     "views": {
-      "crafthub": [{ "id": "crafthub.teamsView", "name": "Teams", "type": "webview" }]
+      "rusty-365": [{ "id": "rusty365.teamsView", "name": "Teams", "type": "webview" }]
     }
   }
 }

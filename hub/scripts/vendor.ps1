@@ -1,4 +1,4 @@
-# Copies the parts of the reference projects that CraftHub builds on into hub/vendor.
+# Copies the parts of the reference projects that Rusty 365 builds on into hub/vendor.
 # Run it only to update them: needs the projects as git checkouts in refs/.
 $ErrorActionPreference = 'Stop'
 $hub = Split-Path $PSScriptRoot
@@ -21,7 +21,7 @@ $sources = foreach ($name in $parts.Keys) {
     if (Test-Path $target) { Remove-Item $target -Recurse -Force }
     New-Item -ItemType Directory -Force $target | Out-Null
     $tracked = git -C $source ls-files -- $parts[$name]
-    $archive = Join-Path ([IO.Path]::GetTempPath()) "crafthub-$name.zip"
+    $archive = Join-Path ([IO.Path]::GetTempPath()) "rusty-365-$name.zip"
     $paths = $parts[$name] | Where-Object { $pattern = $_; $tracked | Where-Object { $_ -like $pattern -or $_ -like "$pattern/*" } | Select-Object -First 1 }
     git -C $source archive --format=zip -o $archive HEAD -- $paths
     if ($LASTEXITCODE) { throw "git archive failed for $name" }
@@ -42,7 +42,7 @@ function Edit-Vendored($file, $old, $new) {
     [IO.File]::WriteAllText($path, $text.Replace($old, $new))
 }
 
-# DeckCraft has Japanese in its catalogs but does not offer it yet. CraftHub adds Korean in i18n/.
+# DeckCraft has Japanese in its catalogs but does not offer it yet. Rusty 365 adds Korean in i18n/.
 Edit-Vendored 'deckcraft/crates/ui-egui/src/i18n.rs' '[&str; 4] = ["en", "de", "fr", "es"]' '[&str; 6] = ["en", "de", "fr", "es", "ko", "ja"]'
 
 # GridCraft's web build keeps to English for Japanese and Korean readers, in case the fonts are missing. Here they are not.
