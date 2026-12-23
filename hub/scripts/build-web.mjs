@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { remap } from './private-paths.mjs'
 
 const HUB = dirname(dirname(fileURLToPath(import.meta.url)))
 const VENDOR = join(HUB, 'vendor')
@@ -100,9 +101,11 @@ const profile = [
 /** Compiles one egui app and writes `apps/<app>/<app>.js` and its `.wasm`. */
 function app(name, folder, binary, crate = binary) {
   const target = join(HUB, 'target', name)
-  run('cargo', ['build', '--locked', '--release', '--target', TARGET, '-p', crate, '--bin', binary, ...profile], {
+  // As a setting, not RUSTFLAGS, so that it adds to the flags an app sets for itself.
+  const paths = `target.${TARGET}.rustflags=${JSON.stringify(remap)}`
+  run('cargo', ['build', '--locked', '--release', '--target', TARGET, '-p', crate, '--bin', binary, ...profile, '--config', paths], {
     cwd: folder,
-    env: { ...process.env, CARGO_TARGET_DIR: target, CRAFT_FONTS_DIR: fonts(), CRAFT_I18N_DIR: translations() },
+    env: { ...process.env, RUSTFLAGS: undefined, CARGO_TARGET_DIR: target, CRAFT_FONTS_DIR: fonts(), CRAFT_I18N_DIR: translations() },
   })
   const out = join(OUT, 'apps', name)
   rmSync(out, { recursive: true, force: true })

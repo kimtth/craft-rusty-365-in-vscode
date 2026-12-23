@@ -1,5 +1,5 @@
 
-# 원칙 The Ten Commandments 
+## 원칙 The Ten Commandments 
 
 1. 미해결 상태로 남기지 않는다. pub 목적의 작업이므로 미해결로 남기지 말아야 한다.
 2. scope → research → verify → approval → apply → verify → clean 순서로 작업한다.
@@ -9,24 +9,19 @@
 6. 문서는 concise 하고 lean 하게 작성한다.
 7. 12살 수준의 독자가 읽을 수 있느냐가 아니라 12살의 지적 수준을 가진 독자가 이해 할 수 있는 관점에서 본문을 작성해야 한다. 단, 장황한 설명은 배제하고 필요한 설명을 간결하게 추가하여야 한다.
 8. 대상 고객은 개발 경험 1년차의 고객이다. 복잡한 구현 및 Edge Handling 은 Scope에서 뺀다.
-9. 모델의 작업시간과 비용을 고려한다. 예를 들면 Opus 로 작업시 대량의 조사는 Sonnet 같은 하위 모델에 위임 후 결과 리뷰나 미해결 문제는 Opus가 직접 확인한다. 하위 모델은 동등 모델 또는 다른 하위 모델에 작업을 위임 할 수 있다.
-10. 작업시간과 비용을 고려한다. apply 전에 모든 변경을 끝내고, 새로 작성하는 전부 patch 인지 부분 patch 인지 판단한다. 부분 patch 일 경우 영향을 받는 part만 surgical fix 한다. 
+9. 모델의 작업시간과 비용을 고려한다. 예를 들면 Opus 로 작업시 대량의 조사는 Sonnet 같은 하위 모델에 위임 후 결과 리뷰나 미해결 문제는 Opus가 직접 확인한다. 하위 모델은 상위, 동등 모델 또는 다른 하위 모델에 작업을 위임 할 수 있다.
+10. 작업시간과 비용을 고려한다. apply 전에 모든 변경을 끝내고, 새로 작성하는 feature 또는 refactor 인지 부분 patch 인지 판단한다. 부분 patch 일 경우 영향을 받는 part만 surgical fix 한다. 
 
-# Before responding to any request, read and follow the writing guidance in
+## Before responding to any request, read and follow the writing guidance in
 [the clarity-efficiency skill](.github/skills/clarity-efficiency/SKILL.md).
 
-<!--
-1. ieumoffice 처럼 단일 화면에 다양한 파일을 편집 조작 할 수 기능
-2. rusty-teams 의 Teams 관련 Calls and meetings (still unstable) 기능을 제외하고 Chats and channels, Messages and composer, Calendar 기능
-3. craft 시리즈의 pdf, docx, pptx, xlsx 기능을 rust 로 구현해 빠른 편집과 조작이 가능한 기능
-이 모두 결합해서 단일 app으로도 사용 가능하고 vscode extension으로 사용할 수 있는 앱을 만들어줘
+## Project goal
 
-이음오피스가 지원하는 워드·엑셀·파워포인트·PDF·마크다운·HTML·한글(HWP) 문서와 마인드맵(XMind 파일 `.xmind`), 다이어그램(draw.io 파일 `.drawio`), 화이트보드(`.whiteboard`) 를 편집 가능해야 하며 craft 엔진으로 대체 가능한 기능은 craft 엔진으로 대체. 마크다운·HTML·한글(HWP) 문서와 마인드맵(XMind 파일 `.xmind`), 다이어그램(draw.io 파일 `.drawio`), 화이트보드(`.whiteboard`)  가능하면 rust 로 대체. 
+1. rust first - rust 기반의 application 과 vscode extension을 개발
+2. ieumoffice 처럼 단일 화면에 다양한 파일을 편집 조작 할 수 기능
+3. rusty-teams 의 Teams 관련 Calls and meetings (still unstable) 기능을 제외하고 Chats and channels, Messages and composer, Calendar 기능
+4. craft 시리즈는 pdf, docx, pptx, xlsx 기능을 rust 로 구현해 빠른 로딩이 가능
+5. 이음오피스가 지원하는 워드·엑셀·파워포인트·PDF·마크다운·HTML·한글(HWP) 문서와 마인드맵(XMind 파일 `.xmind`), 다이어그램(draw.io 파일 `.drawio`), 화이트보드(`.whiteboard`) 를 편집 가능해야 한다 
+6. craft 엔진으로 대체 가능한 기능은 craft 엔진으로 대체. 
 
-wordcraft
-rusty-teams
-pdfcraft
-ieumoffice
-gridcraft
-deckcraft
--->
+- 참고: wordcraft, rusty-teams, pdfcraft, ieumoffice, gridcraft, deckcraft

@@ -1,10 +1,18 @@
-# Rusty 365
+# <img src="hub/web/icons/rusty-365.svg" width="40" alt=""> Rusty 365
 
 Edit documents and chat in Teams in one window. Rusty 365 runs as a Windows app and as a VS Code extension.
 
 Rusty 365 is a wrapper around the ArtCraft document editors ([WordCraft](https://github.com/storytold/wordcraft), [GridCraft](https://github.com/storytold/gridcraft), [DeckCraft](https://github.com/storytold/deckcraft), and [PdfCraft](https://github.com/storytold/pdfcraft)), [rhwp](https://github.com/edwardkim/rhwp), and components from [rusty-teams](https://github.com/danieldaeschle/rusty-teams) and [IeumOffice](https://github.com/pblsketch/ieumoffice).
 
-> **Early version.** Download the Windows app or the VS Code extension from [Releases](../../releases), or build from source. There is no installer yet. The newest Teams features have been tested with sample data only.
+> **Early version.** Download the Windows app or the VS Code extension from [Releases](../../releases), or build from source. 
+
+## How it works
+
+Both apps show the same web page. The page puts each file in the editor for its format. Most editors are Rust code compiled to WebAssembly, which is a fast program format for browsers.
+
+<img src="docs/architecture.webp" width="800" alt="The Windows app and the VS Code extension show one web page. The page opens each file in an editor: Craft engines, hub/crates/editors, rhwp or draw.io. Both apps also start rusty-365-teams, which talks to Teams.">
+
+Documents stay on your computer. Text uses the fonts installed in Windows, and Noto Sans CJK when one is missing.
 
 ## What it does
 
@@ -17,13 +25,32 @@ Rusty 365 is a wrapper around the ArtCraft document editors ([WordCraft](https:/
 | Window | Tabs, two documents side by side, chat beside a document, one search for files, chats and commands (`Ctrl+K`) |
 | Languages | Korean, English, Japanese |
 
-## How it works
+## Screenshots
 
-Both apps show the same web page. The page puts each file in the editor for its format. Most editors are Rust code compiled to WebAssembly, which is a fast program format for browsers.
+All screenshots use sample data.
 
-<img src="docs/architecture.webp" width="800" alt="The Windows app and the VS Code extension show one web page. The page opens each file in an editor: Craft engines, hub/crates/editors, rhwp or draw.io. Both apps also start rusty-365-teams, which talks to Teams.">
-
-Documents stay on your computer. Text uses the fonts installed in Windows, and Noto Sans CJK when one is missing.
+<table>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/sheet.webp" alt="Chat beside a sheet"></td>
+    <td width="33%"><img src="docs/screenshots/slides.webp" alt="Slides"></td>
+    <td width="33%"><img src="docs/screenshots/diagram.webp" alt="Diagram"></td>
+  </tr>
+  <tr>
+    <td align="center">Chat beside a sheet</td>
+    <td align="center">Slides</td>
+    <td align="center">Diagram</td>
+  </tr>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/chat.webp" alt="Chat"></td>
+    <td width="33%"><img src="docs/screenshots/channel.webp" alt="Channels"></td>
+    <td width="33%"><img src="docs/screenshots/calendar.webp" alt="Calendar"></td>
+  </tr>
+  <tr>
+    <td align="center">Chat</td>
+    <td align="center">Channels</td>
+    <td align="center">Calendar</td>
+  </tr>
+</table>
 
 ## Build and run
 
@@ -60,10 +87,10 @@ code --extensionDevelopmentPath="$pwd\vscode"
 
 Set `rusty365.teams.demo` to `true` for sample Teams data.
 
-To install it instead, pack it into one file. VS Code reads this file as an extension:
+To install it instead, pack it into one file. VS Code reads this file as an extension. Both commands stop if a packed file still contains this computer's folder names:
 
 ```powershell
-cargo build --release
+npm run build:release     # makes dist\Rusty365-win-x64.zip, the Windows app
 npm run package:vsix      # makes dist\rusty-365-win32-x64.vsix
 code --install-extension dist\rusty-365-win32-x64.vsix
 ```

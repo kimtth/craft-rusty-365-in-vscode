@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build:web": "node scripts/build-web.mjs",
+    "build:release": "node scripts/build-release.mjs",
     "package:vsix": "node scripts/build-vsix.mjs"
   },
   "devDependencies": {
