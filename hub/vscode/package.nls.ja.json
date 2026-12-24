@@ -1,0 +1,5 @@
+{
+  "description": "Word、Excel、PowerPoint、PDF、ハングル(HWP)、マインドマップ、図、ホワイトボードのファイルを編集します。",
+  "command.newDocument": "新しいドキュメント",
+  "editor.source": "Rusty 365 エディターとプレビュー"
+}

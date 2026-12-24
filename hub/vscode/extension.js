@@ -1,11 +1,10 @@
 // @ts-check
-/** Rusty 365 in VS Code: one custom editor for every document format, and Teams. */
+/** Rusty 365 in VS Code: one custom editor for every document format. */
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
-const { execFile, spawn } = require('node:child_process')
-const { createInterface } = require('node:readline')
+const { execFile } = require('node:child_process')
 const vscode = require('vscode')
 
 const TYPES = {
@@ -214,7 +213,7 @@ class Editors {
     const target = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.joinPath(document.uri, '..', name) })
     if (!target) return
     await vscode.workspace.fs.writeFile(target, bytes)
-    vscode.window.setStatusBarMessage(`저장했습니다: ${nameOf(target)}`, 4000)
+    vscode.window.setStatusBarMessage(vscode.l10n.t('Saved: {0}', nameOf(target)), 4000)
   }
 
   /** The document as the editor has it now. */
@@ -228,7 +227,7 @@ class Editors {
     return new Promise((resolve, reject) => {
       document.waiting.push({ resolve, reject })
       cancellation?.onCancellationRequested(() => reject(new vscode.CancellationError()))
-      setTimeout(() => reject(new Error(`${nameOf(document.uri)}: 저장이 끝나지 않았습니다`)), SAVE_TIMEOUT)
+      setTimeout(() => reject(new Error(vscode.l10n.t('{0}: the save did not finish', nameOf(document.uri)))), SAVE_TIMEOUT)
       document.webview.postMessage({ type: 'save' })
     })
   }
@@ -257,77 +256,17 @@ class Editors {
 /** The bytes alone: a view into a larger buffer would send all of it. */
 const exactBuffer = (bytes) => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
 
-/** The Teams service, started with the first request and shared by every Teams page. */
-class Teams {
-  constructor(program, downloads, server) {
-    this.program = program
-    this.downloads = downloads
-    this.server = server
-    this.pages = new Set()
-  }
-
-  request(request) {
-    if (!this.service) {
-      const demo = vscode.workspace.getConfiguration('rusty365').get('teams.demo')
-      const service = spawn(this.program, demo ? ['--demo'] : [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
-      const ended = () => {
-        if (this.service !== service) return
-        this.service = undefined
-        this.send({ event: 'connection', data: 'offline' })
-      }
-      service.on('error', (error) => {
-        showError(error)
-        ended()
-      })
-      service.on('exit', ended)
-      service.stdin.on('error', ended)
-      createInterface({ input: service.stdout }).on('line', (line) => this.send(JSON.parse(line)))
-      this.service = service
-    }
-    this.service.stdin.write(`${JSON.stringify(request)}\n`)
-  }
-
-  send(message) {
-    for (const webview of this.pages) webview.postMessage({ type: 'teams', message })
-  }
-
-  /** `count` shows how many chats and channels are unread. */
-  async show(webview, view, onDispose, count = () => {}) {
-    this.pages.add(webview)
-    onDispose(() => this.pages.delete(webview))
-    webview.onDidReceiveMessage((message) => (message.type === 'unread' ? count(message.chats + message.teams) : this.receive(webview, message).catch(showError)))
-    await showPage(webview, this.server, `teams.html?view=${view}`)
-  }
-
-  async receive(webview, message) {
-    if (message.type === 'loaded') await webview.postMessage({ type: 'hello' })
-    if (message.type === 'teams') this.request(message.request)
-    if (message.type === 'openUrl' && /^(https?|mailto):/i.test(message.url)) await vscode.env.openExternal(vscode.Uri.parse(message.url))
-    if (message.type === 'openFile') {
-      const folder = vscode.Uri.joinPath(this.downloads, crypto.randomUUID())
-      const file = vscode.Uri.joinPath(folder, path.basename(message.name).replace(/[<>:"/\\|?*]/g, '_'))
-      await vscode.workspace.fs.createDirectory(folder)
-      await vscode.workspace.fs.writeFile(file, new Uint8Array(message.bytes))
-      await vscode.commands.executeCommand('vscode.open', file, vscode.ViewColumn.Beside)
-    }
-  }
-
-  dispose() {
-    this.service?.stdin.end()
-  }
-}
-
-const NEW_FORMATS = [
-  ['docx', 'Word 문서'], ['xlsx', 'Excel 통합 문서'], ['pptx', 'PowerPoint 프레젠테이션'], ['hwp', '한글 문서'],
-  ['xmind', '마인드맵'], ['drawio', '다이어그램'], ['whiteboard', '화이트보드'],
-]
-
 async function createDocument(web) {
-  const format = await vscode.window.showQuickPick(NEW_FORMATS.map(([extension, label]) => ({ label, description: `.${extension}`, extension })), { title: '새 문서' })
+  const { t } = vscode.l10n
+  const formats = [
+    ['docx', t('Word document')], ['xlsx', t('Excel workbook')], ['pptx', t('PowerPoint presentation')], ['hwp', t('Hangul document')],
+    ['xmind', t('Mind map')], ['drawio', t('Diagram')], ['whiteboard', t('Whiteboard')],
+  ]
+  const format = await vscode.window.showQuickPick(formats.map(([extension, label]) => ({ label, description: `.${extension}`, extension })), { title: t('New document') })
   if (!format) return
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri
   const target = await vscode.window.showSaveDialog({
-    defaultUri: folder && vscode.Uri.joinPath(folder, `새 문서.${format.extension}`),
+    defaultUri: folder && vscode.Uri.joinPath(folder, `${t('New document')}.${format.extension}`),
     filters: { [format.label]: [format.extension] },
   })
   if (!target) return
@@ -341,34 +280,12 @@ async function createDocument(web) {
 function activate(context) {
   const web = context.asAbsolutePath('web')
   const server = new PageServer(web)
-  const teams = new Teams(context.asAbsolutePath(path.join('bin', 'rusty-365-teams.exe')), vscode.Uri.joinPath(context.globalStorageUri, 'downloads'), server)
   const options = { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false }
-  const teamsPanel = async (view) => {
-    const panel = vscode.window.createWebviewPanel('rusty365.teams', view === 'calendar' ? '일정' : 'Teams', vscode.ViewColumn.Active, { retainContextWhenHidden: true })
-    await teams.show(panel.webview, view, (dispose) => panel.onDidDispose(dispose))
-  }
   context.subscriptions.push(
     server,
-    teams,
     // One provider each: VS Code sends a provider's changes only to its own documents.
     vscode.window.registerCustomEditorProvider('rusty365.document', new Editors(server), options),
     vscode.window.registerCustomEditorProvider('rusty365.source', new Editors(server), options),
-    vscode.window.registerWebviewViewProvider(
-      'rusty365.teamsView',
-      {
-        resolveWebviewView: (view) =>
-          teams.show(
-            view.webview,
-            'chat',
-            (dispose) => view.onDidDispose(dispose),
-            (unread) => (view.badge = unread ? { value: unread, tooltip: `${unread}` } : undefined),
-          ),
-      },
-      { webviewOptions: { retainContextWhenHidden: true } },
-    ),
-    vscode.commands.registerCommand('rusty365.openTeams', () => teamsPanel('chat').catch(showError)),
-    vscode.commands.registerCommand('rusty365.openActivity', () => teamsPanel('activity').catch(showError)),
-    vscode.commands.registerCommand('rusty365.openCalendar', () => teamsPanel('calendar').catch(showError)),
     vscode.commands.registerCommand('rusty365.newDocument', () => createDocument(web).catch(showError)),
   )
 }

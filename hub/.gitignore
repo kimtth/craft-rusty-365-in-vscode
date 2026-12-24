@@ -7,7 +7,6 @@ node_modules/
 
 # Copied into the extension by the build
 /vscode/web
-/vscode/bin/
 
 # The root rules for build output and dumps would leave these sources out
 !/vendor/**/build/

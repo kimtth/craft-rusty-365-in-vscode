@@ -1,7 +1,7 @@
 {
   "name": "rusty-365",
   "displayName": "Rusty 365",
-  "description": "Word, Excel, PowerPoint, PDF, 한글, 마인드맵, 다이어그램, 화이트보드를 편집하고 Teams 채팅과 일정을 함께 봅니다.",
+  "description": "%description%",
   "version": "0.1.0",
   "publisher": "rusty-365",
   "private": true,
@@ -10,6 +10,7 @@
   "categories": ["Visualization", "Other"],
   "icon": "icon.png",
   "main": "./extension.js",
+  "l10n": "./l10n",
   "activationEvents": [],
   "capabilities": {
     "untrustedWorkspaces": { "supported": true },
@@ -17,21 +18,8 @@
   },
   "contributes": {
     "commands": [
-      { "command": "rusty365.newDocument", "title": "새 문서", "category": "Rusty 365" },
-      { "command": "rusty365.openTeams", "title": "Teams 채팅 열기", "category": "Rusty 365" },
-      { "command": "rusty365.openActivity", "title": "Teams 알림 열기", "category": "Rusty 365" },
-      { "command": "rusty365.openCalendar", "title": "일정 열기", "category": "Rusty 365" }
+      { "command": "rusty365.newDocument", "title": "%command.newDocument%", "category": "Rusty 365" }
     ],
-    "configuration": {
-      "title": "Rusty 365",
-      "properties": {
-        "rusty365.teams.demo": {
-          "type": "boolean",
-          "default": false,
-          "description": "Teams에 로그인하지 않고 예제 데이터를 보여 줍니다. 바꾼 뒤 창을 다시 불러오세요."
-        }
-      }
-    },
     "customEditors": [
       {
         "viewType": "rusty365.document",
@@ -46,16 +34,10 @@
       },
       {
         "viewType": "rusty365.source",
-        "displayName": "Rusty 365 편집기와 미리보기",
+        "displayName": "%editor.source%",
         "selector": [{ "filenamePattern": "*.{md,markdown,html,htm,csv}" }],
         "priority": "option"
       }
-    ],
-    "viewsContainers": {
-      "activitybar": [{ "id": "rusty-365", "title": "Rusty 365 Teams", "icon": "teams.svg" }]
-    },
-    "views": {
-      "rusty-365": [{ "id": "rusty365.teamsView", "name": "Teams", "type": "webview" }]
-    }
+    ]
   }
 }

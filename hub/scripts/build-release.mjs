@@ -1,5 +1,5 @@
 /**
- * Builds the two programs and packs the Windows app into dist/Rusty365-win-x64.zip.
+ * Builds the two programs and packs the Windows app into dist/rusty365-win-x64.zip.
  * Run `npm run build:web` first, in a PowerShell that has loaded `scripts/msvc.ps1`.
  */
 import { execFileSync } from 'node:child_process'
@@ -9,8 +9,8 @@ import { CARGO_HOME, assertNoPrivatePaths, remap, scrubPrivatePaths } from './pr
 
 const HUB = join(import.meta.dirname, '..')
 const DIST = join(HUB, 'dist')
-const APP = join(DIST, 'Rusty365')
-const ZIP = join(DIST, 'Rusty365-win-x64.zip')
+const APP = join(DIST, 'rusty365')
+const ZIP = join(DIST, 'rusty365-win-x64.zip')
 
 // The programs carry the C runtime, so they start on a PC without the Visual C++ package.
 const flags = ['-Ctarget-feature=+crt-static', '-Clink-arg=/PDBALTPATH:%_PDB%', ...remap]
@@ -31,5 +31,5 @@ assertNoPrivatePaths(APP)
 
 rmSync(ZIP, { force: true })
 // Windows' own tar writes zip files; the one that comes with Git does not.
-execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-a', '-cf', ZIP, '-C', DIST, 'Rusty365'], { stdio: 'inherit' })
+execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-a', '-cf', ZIP, '-C', DIST, 'rusty365'], { stdio: 'inherit' })
 console.log(ZIP)

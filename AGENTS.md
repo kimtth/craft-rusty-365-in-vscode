@@ -19,7 +19,7 @@
 
 1. rust first - rust 기반의 application 과 vscode extension을 개발
 2. ieumoffice 처럼 단일 화면에 다양한 파일을 편집 조작 할 수 기능
-3. rusty-teams 의 Teams 관련 Calls and meetings (still unstable) 기능을 제외하고 Chats and channels, Messages and composer, Calendar 기능
+3. rusty-teams 의 Teams 관련 Calls and meetings (still unstable) 기능을 제외하고 Chats and channels, Messages and composer, Calendar 기능 (Windows 앱에만 제공. VS Code 확장은 문서 편집만)
 4. craft 시리즈는 pdf, docx, pptx, xlsx 기능을 rust 로 구현해 빠른 로딩이 가능
 5. 이음오피스가 지원하는 워드·엑셀·파워포인트·PDF·마크다운·HTML·한글(HWP) 문서와 마인드맵(XMind 파일 `.xmind`), 다이어그램(draw.io 파일 `.drawio`), 화이트보드(`.whiteboard`) 를 편집 가능해야 한다 
 6. craft 엔진으로 대체 가능한 기능은 craft 엔진으로 대체. 

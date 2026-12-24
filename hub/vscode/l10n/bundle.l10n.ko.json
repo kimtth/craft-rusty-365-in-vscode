@@ -1,0 +1,12 @@
+{
+  "New document": "새 문서",
+  "Word document": "Word 문서",
+  "Excel workbook": "Excel 통합 문서",
+  "PowerPoint presentation": "PowerPoint 프레젠테이션",
+  "Hangul document": "한글 문서",
+  "Mind map": "마인드맵",
+  "Diagram": "다이어그램",
+  "Whiteboard": "화이트보드",
+  "Saved: {0}": "저장했습니다: {0}",
+  "{0}: the save did not finish": "{0}: 저장이 끝나지 않았습니다"
+}

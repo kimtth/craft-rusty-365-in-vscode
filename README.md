@@ -1,16 +1,37 @@
 # <img src="hub/web/icons/rusty-365.svg" width="40" alt=""> Rusty 365
 
-Edit documents and chat in Teams in one window. Rusty 365 runs as a Windows app and as a VS Code extension.
+Built with Rust. Edit documents and chat in Microsoft Teams, all in one window. Rusty 365 is available as both a native Windows app and a VS Code extension without Teams Integration.
 
 Rusty 365 is a wrapper around the ArtCraft document editors ([WordCraft](https://github.com/storytold/wordcraft), [GridCraft](https://github.com/storytold/gridcraft), [DeckCraft](https://github.com/storytold/deckcraft), and [PdfCraft](https://github.com/storytold/pdfcraft)), [rhwp](https://github.com/edwardkim/rhwp), and components from [rusty-teams](https://github.com/danieldaeschle/rusty-teams) and [IeumOffice](https://github.com/pblsketch/ieumoffice).
 
-> **Early version.** Download the Windows app or the VS Code extension from [Releases](../../releases), or build from source. 
+> **Early version.** Build the Windows app or the VS Code extension from source. 
+
+All videos use sample data and are sped up.
+
+<table>
+<tr>
+<td width="50%">
+
+https://github.com/user-attachments/assets/ee0bbe07-ae0e-456a-b622-592428765d20
+
+</td>
+<td width="50%">
+
+https://github.com/user-attachments/assets/0f53c22b-3511-4e59-8363-c753d2adaa3b
+
+</td>
+</tr>
+<tr>
+<td align="center">Windows app</td>
+<td align="center">VS Code extension</td>
+</tr>
+</table>
 
 ## How it works
 
 Both apps show the same web page. The page puts each file in the editor for its format. Most editors are Rust code compiled to WebAssembly, which is a fast program format for browsers.
 
-<img src="docs/architecture.webp" width="800" alt="The Windows app and the VS Code extension show one web page. The page opens each file in an editor: Craft engines, hub/crates/editors, rhwp or draw.io. Both apps also start rusty-365-teams, which talks to Teams.">
+<img src="docs/architecture.webp" width="800" alt="The Windows app and the VS Code extension show one web page. The page opens each file in an editor: Craft engines, hub/crates/editors, rhwp or draw.io. Only the Windows app starts rusty-365-teams, which talks to Teams.">
 
 Documents stay on your computer. Text uses the fonts installed in Windows, and Noto Sans CJK when one is missing.
 
@@ -21,8 +42,8 @@ Documents stay on your computer. Text uses the fonts installed in Windows, and N
 | Office files | Word, Excel, PowerPoint, PDF |
 | Other documents | Markdown, HTML, Hangul (`.hwp`, `.hwpx`) |
 | Drawings | Mind maps (`.xmind`), diagrams (`.drawio`), whiteboards (`.whiteboard`) |
-| Teams | Activity, chats, channels and calendar. Switch between your organizations. No calls or meetings |
-| Window | Tabs, two documents side by side, chat beside a document, icon-only left menu, one search for files, chats and commands (`Ctrl+K`) |
+| Teams (Windows app only) | Activity, chats, channels and calendar. Switch between your organizations. No calls or meetings |
+| App window | Tabs, two documents side by side, chat beside a document, icon-only left menu, one search for files, chats and commands (`Ctrl+K`) |
 | Languages | Korean, English, Japanese |
 
 ## Screenshots
@@ -92,21 +113,17 @@ Leave out `--demo` to sign in to your own Teams account. The first sync can take
 
 If your account belongs to more than one organization, an organization button appears above the chat list. Each organization keeps its own local copy, and the calendar is always your own organization's.
 
-**VS Code extension**:
+**VS Code extension**, for documents only:
 
 ```powershell
 New-Item -ItemType Junction vscode\web -Target "$pwd\dist\web"
-New-Item -ItemType Directory vscode\bin
-Copy-Item target\debug\rusty-365-teams.exe vscode\bin
 code --extensionDevelopmentPath="$pwd\vscode"
 ```
-
-Set `rusty365.teams.demo` to `true` for sample Teams data.
 
 To install it instead, pack it into one file. VS Code reads this file as an extension. Both commands stop if a packed file still contains this computer's folder names:
 
 ```powershell
-npm run build:release     # makes dist\Rusty365-win-x64.zip, the Windows app
+npm run build:release     # makes dist\rusty365-win-x64.zip, the Windows app
 npm run package:vsix      # makes dist\rusty-365-win32-x64.vsix
 code --install-extension dist\rusty-365-win32-x64.vsix
 ```
