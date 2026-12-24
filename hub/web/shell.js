@@ -109,6 +109,26 @@ function drawRail() {
   )
 }
 
+/** The user's choice to hide app names; a narrow window hides them whatever the choice. */
+let iconsOnly = stored('iconsOnly', false)
+const narrow = matchMedia('(max-width: 1020px)')
+
+function drawNames() {
+  document.body.classList.toggle('compact', iconsOnly || narrow.matches)
+  const label = t(iconsOnly ? '앱 이름 표시' : '앱 이름 숨기기')
+  const button = $('#names')
+  button.hidden = narrow.matches
+  button.title = label
+  button.ariaLabel = label
+  button.replaceChildren(icon(iconsOnly ? 'left_panel_open' : 'left_panel_close'))
+}
+
+function toggleNames() {
+  iconsOnly = !iconsOnly
+  store('iconsOnly', iconsOnly)
+  drawNames()
+}
+
 function go(id) {
   place = id
   layout()
@@ -751,6 +771,8 @@ for (const edge of ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se']) {
 $('#new-tab').addEventListener('click', () => newMenu($('#new-tab')))
 $('#find').addEventListener('click', showPalette)
 $('#settings').addEventListener('click', showOptions)
+$('#names').addEventListener('click', toggleNames)
+narrow.addEventListener('change', drawNames)
 $('#dock').addEventListener('click', toggleDock)
 $('#split').addEventListener('click', () => {
   if (main.classList.contains('two')) {
@@ -866,6 +888,7 @@ window.addEventListener('focus', () => drawPage())
 
 translatePage(t)
 drawIcons()
+drawNames()
 tellWindow(`theme:${localStorage.getItem('theme') ?? 'auto'}`)
 attempt(async () => {
   const start = await post('start')

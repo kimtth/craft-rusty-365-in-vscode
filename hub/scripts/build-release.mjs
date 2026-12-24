@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, cpSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { CARGO_HOME, assertNoPrivatePaths, remap } from './private-paths.mjs'
+import { CARGO_HOME, assertNoPrivatePaths, remap, scrubPrivatePaths } from './private-paths.mjs'
 
 const HUB = join(import.meta.dirname, '..')
 const DIST = join(HUB, 'dist')
@@ -26,6 +26,7 @@ mkdirSync(APP, { recursive: true })
 for (const file of ['rusty-365.exe', 'rusty-365-teams.exe']) copyFileSync(join(HUB, 'target', 'release', file), join(APP, file))
 for (const file of ['NOTICE.md', 'LICENSE-MIT', 'LICENSE-APACHE']) copyFileSync(join(HUB, '..', file), join(APP, file))
 cpSync(join(DIST, 'web'), join(APP, 'web'), { recursive: true })
+scrubPrivatePaths(APP)
 assertNoPrivatePaths(APP)
 
 rmSync(ZIP, { force: true })

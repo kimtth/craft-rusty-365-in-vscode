@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { assertNoPrivatePaths } from './private-paths.mjs'
+import { assertNoPrivatePaths, scrubPrivatePaths } from './private-paths.mjs'
 
 const HUB = join(import.meta.dirname, '..')
 const ROOT = join(HUB, '..')
@@ -22,6 +22,7 @@ for (const file of ['package.json', 'extension.js', 'teams.svg', 'icon.png']) co
 for (const file of ['NOTICE.md', 'LICENSE-MIT', 'LICENSE-APACHE']) copyFileSync(join(ROOT, file), join(STAGE, file))
 copyFileSync(TEAMS, join(STAGE, 'bin', 'rusty-365-teams.exe'))
 cpSync(WEB, join(STAGE, 'web'), { recursive: true })
+scrubPrivatePaths(STAGE)
 assertNoPrivatePaths(STAGE)
 
 const vsce = join(HUB, 'node_modules', '@vscode', 'vsce', 'vsce')
