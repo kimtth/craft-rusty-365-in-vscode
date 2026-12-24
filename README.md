@@ -22,7 +22,7 @@ Documents stay on your computer. Text uses the fonts installed in Windows, and N
 | Other documents | Markdown, HTML, Hangul (`.hwp`, `.hwpx`) |
 | Drawings | Mind maps (`.xmind`), diagrams (`.drawio`), whiteboards (`.whiteboard`) |
 | Teams | Activity, chats, channels and calendar. Switch between your organizations. No calls or meetings |
-| Window | Tabs, two documents side by side, chat beside a document, one search for files, chats and commands (`Ctrl+K`) |
+| Window | Tabs, two documents side by side, chat beside a document, icon-only left menu, one search for files, chats and commands (`Ctrl+K`) |
 | Languages | Korean, English, Japanese |
 
 ## Screenshots
@@ -31,21 +31,37 @@ All screenshots use sample data.
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/sheet.webp" alt="Chat beside a sheet"></td>
-    <td width="33%"><img src="docs/screenshots/slides.webp" alt="Slides"></td>
-    <td width="33%"><img src="docs/screenshots/diagram.webp" alt="Diagram"></td>
+    <td width="25%"><img src="docs/screenshots/word.webp" alt="Word document"></td>
+    <td width="25%"><img src="docs/screenshots/sheet.webp" alt="Sheet"></td>
+    <td width="25%"><img src="docs/screenshots/slides.webp" alt="Slides"></td>
+    <td width="25%"><img src="docs/screenshots/pdf.webp" alt="PDF"></td>
   </tr>
   <tr>
-    <td align="center">Chat beside a sheet</td>
+    <td align="center">Word</td>
+    <td align="center">Sheet</td>
     <td align="center">Slides</td>
+    <td align="center">PDF</td>
+  </tr>
+  <tr>
+    <td width="25%"><img src="docs/screenshots/hwp.webp" alt="HWP document"></td>
+    <td width="25%"><img src="docs/screenshots/diagram.webp" alt="Diagram"></td>
+    <td width="25%"><img src="docs/screenshots/mindmap.webp" alt="Mind map"></td>
+    <td width="25%"><img src="docs/screenshots/whiteboard.webp" alt="Whiteboard"></td>
+  </tr>
+  <tr>
+    <td align="center">HWP</td>
     <td align="center">Diagram</td>
+    <td align="center">Mind map</td>
+    <td align="center">Whiteboard</td>
   </tr>
   <tr>
-    <td width="33%"><img src="docs/screenshots/chat.webp" alt="Chat"></td>
-    <td width="33%"><img src="docs/screenshots/channel.webp" alt="Channels"></td>
-    <td width="33%"><img src="docs/screenshots/calendar.webp" alt="Calendar"></td>
+    <td width="25%"><img src="docs/screenshots/chat-beside.webp" alt="Chat beside a document"></td>
+    <td width="25%"><img src="docs/screenshots/chat.webp" alt="Chat"></td>
+    <td width="25%"><img src="docs/screenshots/channel.webp" alt="Channels"></td>
+    <td width="25%"><img src="docs/screenshots/calendar.webp" alt="Calendar"></td>
   </tr>
   <tr>
+    <td align="center">Chat beside a document</td>
     <td align="center">Chat</td>
     <td align="center">Channels</td>
     <td align="center">Calendar</td>

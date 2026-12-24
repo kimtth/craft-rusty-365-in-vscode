@@ -233,8 +233,12 @@ body {
   width: calc(100% - 20px);
 }
 
-#settings {
-  margin: 6px 0 0 4px;
+#rail-foot {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  padding: 0 4px;
+  width: 100%;
 }
 
 .badge {
@@ -811,30 +815,35 @@ body {
   display: none;
 }
 
-@media (max-width: 1020px) {
-  body {
-    --rail-width: 60px;
-  }
+/* Left menu with icons only: chosen by the user, or forced by a narrow window. */
 
-  #logo b {
-    display: none;
-  }
+body.compact {
+  --rail-width: 60px;
+}
 
-  #places button {
-    font-size: 0;
-    gap: 0;
-    justify-content: center;
-  }
+.compact #logo b {
+  display: none;
+}
 
-  .badge {
-    font-size: 10px;
-    height: 16px;
-    min-width: 16px;
-    padding: 0 3px;
-    position: absolute;
-    right: 0;
-    top: 0;
-  }
+.compact #places button {
+  font-size: 0;
+  gap: 0;
+  justify-content: center;
+}
+
+.compact #rail-foot {
+  flex-direction: column-reverse;
+  gap: 3px;
+}
+
+.compact .badge {
+  font-size: 10px;
+  height: 16px;
+  min-width: 16px;
+  padding: 0 3px;
+  position: absolute;
+  right: 0;
+  top: 0;
 }
 
 @media (max-width: 760px) {
