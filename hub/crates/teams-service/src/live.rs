@@ -136,7 +136,8 @@ mod sync {
             let transport = webview::start(webview::HostConfig {
                 user_data_folder: folder.join("browser"),
                 os_sso: true,
-                window_title: "Rusty 365 - Microsoft Teams".into(),
+                login_hint: Arc::new(|| None),
+                window_title: "Rusty Office - Microsoft Teams".into(),
                 log: |_| {},
                 apps: &session::App::ALL,
                 runtime: tokio::runtime::Handle::current(),

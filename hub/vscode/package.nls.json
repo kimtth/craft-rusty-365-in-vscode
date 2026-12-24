@@ -1,5 +1,7 @@
 {
   "description": "Edit Word, Excel, PowerPoint, PDF, Hangul, mind map, diagram and whiteboard files.",
   "command.newDocument": "New Document",
-  "editor.source": "Rusty 365 Editor and Preview"
+  "editor.source": "Rusty Office Editor and Preview",
+  "view.start": "Start",
+  "view.start.contents": "[New Document](command:rustyOffice.newDocument)\n[Open File](command:workbench.action.files.openFile)"
 }

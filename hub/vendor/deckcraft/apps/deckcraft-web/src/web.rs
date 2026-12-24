@@ -19,7 +19,7 @@ use wasm_bindgen::JsCast as _;
 const CANVAS_ID: &str = "deckcraft_canvas";
 const LOADING_ID: &str = "deckcraft_loading";
 
-/// Fonts of this computer that the page read for the document (`web/fonts.js` in Rusty 365).
+/// Fonts of this computer that the page read for the document (`web/fonts.js` in Rusty Office).
 /// The last part names the scripts that every text may fall back to the font for.
 fn page_fonts() -> Vec<(String, Vec<u8>, String)> {
     use web_sys::wasm_bindgen::{JsCast as _, JsValue};

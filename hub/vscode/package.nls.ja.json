@@ -1,5 +1,7 @@
 {
   "description": "Word、Excel、PowerPoint、PDF、ハングル(HWP)、マインドマップ、図、ホワイトボードのファイルを編集します。",
   "command.newDocument": "新しいドキュメント",
-  "editor.source": "Rusty 365 エディターとプレビュー"
+  "editor.source": "Rusty Office エディターとプレビュー",
+  "view.start": "開始",
+  "view.start.contents": "[新しいドキュメント](command:rustyOffice.newDocument)\n[ファイルを開く](command:workbench.action.files.openFile)"
 }

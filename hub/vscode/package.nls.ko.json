@@ -1,5 +1,7 @@
 {
   "description": "Word, Excel, PowerPoint, PDF, 한글, 마인드맵, 다이어그램, 화이트보드 파일을 편집합니다.",
   "command.newDocument": "새 문서",
-  "editor.source": "Rusty 365 편집기와 미리보기"
+  "editor.source": "Rusty Office 편집기와 미리보기",
+  "view.start": "시작",
+  "view.start.contents": "[새 문서](command:rustyOffice.newDocument)\n[파일 열기](command:workbench.action.files.openFile)"
 }

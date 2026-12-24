@@ -1,6 +1,6 @@
 [package]
-name = "rusty-365"
-description = "Rusty 365 desktop app"
+name = "rusty-office"
+description = "Rusty Office desktop app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

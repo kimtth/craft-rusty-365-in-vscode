@@ -1,5 +1,5 @@
 // @ts-check
-/** Rusty 365 in VS Code: one custom editor for every document format. */
+/** Rusty Office in VS Code: one custom editor for every document format. */
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const http = require('node:http')
@@ -7,6 +7,7 @@ const path = require('node:path')
 const { execFile } = require('node:child_process')
 const vscode = require('vscode')
 
+/** @type {Record<string, string>} */
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.wasm': 'application/wasm', '.svg': 'image/svg+xml',
@@ -16,15 +17,18 @@ const TYPES = {
 
 const FONT_LIST = 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts'
 
-/** The fonts installed on this computer: Windows' name of each, and its file. */
+/**
+ * The fonts installed on this computer: Windows' name of each, and its file.
+ * @returns {Promise<Map<string, string>>}
+ */
 function installedFonts() {
   const folder = path.join(process.env.WINDIR ?? 'C:\\Windows', 'Fonts')
-  const read = (root) =>
+  const read = (/** @type {string} */ root) =>
     new Promise((resolve) => execFile('reg.exe', ['query', `${root}\\${FONT_LIST}`], { windowsHide: true, maxBuffer: 1 << 24 }, (_, text) => resolve(text ?? '')))
   return Promise.all([read('HKLM'), read('HKCU')]).then((lists) => {
     const rows = lists.join('\n').matchAll(/^\s+(.+?)\s+REG_SZ\s+(.+?)\s*$/gm)
     // The user's own fonts have a full path, which `resolve` keeps as it is.
-    return new Map(Array.from(rows, ([, name, file]) => [name, path.resolve(folder, file)]))
+    return new Map(Array.from(rows, ([, name, file]) => /** @type {[string, string]} */ ([name, path.resolve(folder, file)])))
   })
 }
 
@@ -34,6 +38,14 @@ function installedFonts() {
  * Documents never go through this server, only through messages.
  */
 class PageServer {
+  /** @type {Promise<string> | undefined} */
+  address
+  /** @type {http.Server | undefined} */
+  server
+  /** @type {Promise<Map<string, string>> | undefined} */
+  fonts
+
+  /** @param {string} folder */
   constructor(folder) {
     this.folder = folder
     this.key = crypto.randomBytes(24).toString('hex')
@@ -42,10 +54,10 @@ class PageServer {
   /** @returns {Promise<string>} the address of the web folder */
   start() {
     this.address ??= new Promise((resolve, reject) => {
-      this.server = http.createServer((request, response) => this.answer(request, response))
-      this.server.once('error', reject)
-      this.server.listen(0, '127.0.0.1', async () => {
-        const { port } = /** @type {import('node:net').AddressInfo} */ (this.server.address())
+      const server = (this.server = http.createServer((request, response) => this.answer(request, response)))
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', async () => {
+        const { port } = /** @type {import('node:net').AddressInfo} */ (server.address())
         const outside = await vscode.env.asExternalUri(vscode.Uri.parse(`http://127.0.0.1:${port}/${this.key}/`))
         resolve(outside.toString(true))
       })
@@ -53,11 +65,15 @@ class PageServer {
     return this.address
   }
 
+  /**
+   * @param {http.IncomingMessage} request
+   * @param {http.ServerResponse} response
+   */
   answer(request, response) {
-    const refuse = (status) => response.writeHead(status).end()
+    const refuse = (/** @type {number} */ status) => response.writeHead(status).end()
     let name
     try {
-      name = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
+      name = decodeURIComponent(new URL(request.url ?? '', 'http://localhost').pathname)
     } catch {
       return refuse(400)
     }
@@ -70,7 +86,11 @@ class PageServer {
     this.send(file, response)
   }
 
-  /** The list of installed fonts, or one of the files in it. Nothing else can be read this way. */
+  /**
+   * The list of installed fonts, or one of the files in it. Nothing else can be read this way.
+   * @param {string} wanted
+   * @param {http.ServerResponse} response
+   */
   async font(wanted, response) {
     this.fonts ??= installedFonts()
     const fonts = await this.fonts
@@ -83,8 +103,12 @@ class PageServer {
     else response.writeHead(404).end()
   }
 
+  /**
+   * @param {string} file
+   * @param {http.ServerResponse} response
+   */
   send(file, response) {
-    const refuse = (status) => response.writeHead(status).end()
+    const refuse = (/** @type {number} */ status) => response.writeHead(status).end()
     fs.stat(file, (error, stats) => {
       if (error || !stats.isFile()) return refuse(404)
       response.writeHead(200, {
@@ -102,7 +126,12 @@ class PageServer {
   }
 }
 
-/** A webview that is one frame of the web folder, with messages passed both ways. */
+/**
+ * A webview that is one frame of the web folder, with messages passed both ways.
+ * @param {vscode.Webview} webview
+ * @param {PageServer} server
+ * @param {string} page
+ */
 async function showPage(webview, server, page) {
   const address = new URL(page, await server.start())
   const { Light, HighContrastLight } = vscode.ColorThemeKind
@@ -119,7 +148,7 @@ async function showPage(webview, server, page) {
   <style nonce="${nonce}">html, body { margin: 0; padding: 0; height: 100%; overflow: hidden } iframe { border: 0; width: 100%; height: 100%; display: block }</style>
 </head>
 <body>
-  <iframe src="${address}" title="Rusty 365" allow="clipboard-read; clipboard-write"></iframe>
+  <iframe src="${address}" title="Rusty Office" allow="clipboard-read; clipboard-write"></iframe>
   <script nonce="${nonce}">
     const host = acquireVsCodeApi()
     const frame = document.querySelector('iframe')
@@ -135,14 +164,25 @@ async function showPage(webview, server, page) {
 </html>`
 }
 
-const nameOf = (uri) => path.posix.basename(uri.path)
-const showError = (error) => void vscode.window.showErrorMessage(`Rusty 365: ${error?.message ?? error}`)
+const nameOf = (/** @type {vscode.Uri} */ uri) => path.posix.basename(uri.path)
+const showError = (/** @type {any} */ error) => void vscode.window.showErrorMessage(`Rusty Office: ${error?.message ?? error}`)
 
 class Document {
+  /** Saves that wait for the editor's bytes. @type {{ resolve: (bytes: Uint8Array) => void, reject: (error: Error) => void }[]} */
+  waiting = []
+  /** @type {vscode.Webview | undefined} */
+  webview
+  dirty = false
+  /** @type {Uint8Array | undefined} */
+  fresh
+
+  /**
+   * @param {vscode.Uri} uri
+   * @param {Uint8Array} bytes
+   */
   constructor(uri, bytes) {
     this.uri = uri
     this.bytes = bytes
-    this.waiting = []
   }
 
   dispose() {}
@@ -152,23 +192,37 @@ const SAVE_TIMEOUT = 60_000
 
 /** @implements {vscode.CustomEditorProvider<Document>} */
 class Editors {
+  /** @param {PageServer} server */
   constructor(server) {
     this.server = server
+    /** @type {vscode.EventEmitter<vscode.CustomDocumentContentChangeEvent<Document>>} */
     this.changed = new vscode.EventEmitter()
     this.onDidChangeCustomDocument = this.changed.event
   }
 
+  /**
+   * @param {vscode.Uri} uri
+   * @param {vscode.CustomDocumentOpenContext} context
+   */
   async openCustomDocument(uri, context) {
     const source = context.backupId ? vscode.Uri.parse(context.backupId) : uri
     return new Document(uri, await vscode.workspace.fs.readFile(source))
   }
 
+  /**
+   * @param {Document} document
+   * @param {vscode.WebviewPanel} panel
+   */
   async resolveCustomEditor(document, panel) {
     document.webview = panel.webview
     panel.webview.onDidReceiveMessage((message) => this.receive(document, message).catch(showError))
     await showPage(panel.webview, this.server, 'editor.html?embedded=1')
   }
 
+  /**
+   * @param {Document} document
+   * @param {any} message what `web/editor.js` sent
+   */
   async receive(document, message) {
     switch (message.type) {
       case 'loaded':
@@ -205,10 +259,16 @@ class Editors {
     }
   }
 
+  /** @param {Document} document */
   load(document) {
-    return document.webview.postMessage({ type: 'open', name: nameOf(document.uri), bytes: exactBuffer(document.bytes) })
+    return document.webview?.postMessage({ type: 'open', name: nameOf(document.uri), bytes: exactBuffer(document.bytes) })
   }
 
+  /**
+   * @param {Document} document
+   * @param {string} name
+   * @param {Uint8Array} bytes
+   */
   async saveCopy(document, name, bytes) {
     const target = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.joinPath(document.uri, '..', name) })
     if (!target) return
@@ -216,35 +276,55 @@ class Editors {
     vscode.window.setStatusBarMessage(vscode.l10n.t('Saved: {0}', nameOf(target)), 4000)
   }
 
-  /** The document as the editor has it now. */
+  /**
+   * The document as the editor has it now.
+   * @param {Document} document
+   * @param {vscode.CancellationToken} cancellation
+   * @returns {Promise<Uint8Array>}
+   */
   current(document, cancellation) {
     if (document.fresh) {
       const bytes = document.fresh
       document.fresh = undefined
       return Promise.resolve(bytes)
     }
-    if (!document.webview || !document.dirty) return Promise.resolve(document.bytes)
+    const { webview } = document
+    if (!webview || !document.dirty) return Promise.resolve(document.bytes)
     return new Promise((resolve, reject) => {
       document.waiting.push({ resolve, reject })
       cancellation?.onCancellationRequested(() => reject(new vscode.CancellationError()))
       setTimeout(() => reject(new Error(vscode.l10n.t('{0}: the save did not finish', nameOf(document.uri)))), SAVE_TIMEOUT)
-      document.webview.postMessage({ type: 'save' })
+      webview.postMessage({ type: 'save' })
     })
   }
 
+  /**
+   * @param {Document} document
+   * @param {vscode.CancellationToken} cancellation
+   */
   async saveCustomDocument(document, cancellation) {
     await vscode.workspace.fs.writeFile(document.uri, await this.current(document, cancellation))
   }
 
+  /**
+   * @param {Document} document
+   * @param {vscode.Uri} target
+   * @param {vscode.CancellationToken} cancellation
+   */
   async saveCustomDocumentAs(document, target, cancellation) {
     await vscode.workspace.fs.writeFile(target, await this.current(document, cancellation))
   }
 
+  /** @param {Document} document */
   async revertCustomDocument(document) {
     document.bytes = await vscode.workspace.fs.readFile(document.uri)
     await this.load(document)
   }
 
+  /**
+   * @param {Document} document
+   * @param {vscode.CustomDocumentBackupContext} context
+   */
   async backupCustomDocument(document, context) {
     // The last saved bytes only: asking the editor for the current ones would mark it as saved.
     await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(context.destination, '..'))
@@ -254,8 +334,9 @@ class Editors {
 }
 
 /** The bytes alone: a view into a larger buffer would send all of it. */
-const exactBuffer = (bytes) => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+const exactBuffer = (/** @type {Uint8Array} */ bytes) => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
 
+/** @param {string} web the web folder */
 async function createDocument(web) {
   const { t } = vscode.l10n
   const formats = [
@@ -273,7 +354,7 @@ async function createDocument(web) {
   const blank = path.join(web, 'blank', `blank.${format.extension}`)
   // Formats without a blank file start from empty bytes; their editors fill them.
   await vscode.workspace.fs.writeFile(target, fs.existsSync(blank) ? fs.readFileSync(blank) : new Uint8Array())
-  await vscode.commands.executeCommand('vscode.openWith', target, 'rusty365.document')
+  await vscode.commands.executeCommand('vscode.openWith', target, 'rustyOffice.document')
 }
 
 /** @param {vscode.ExtensionContext} context */
@@ -284,9 +365,11 @@ function activate(context) {
   context.subscriptions.push(
     server,
     // One provider each: VS Code sends a provider's changes only to its own documents.
-    vscode.window.registerCustomEditorProvider('rusty365.document', new Editors(server), options),
-    vscode.window.registerCustomEditorProvider('rusty365.source', new Editors(server), options),
-    vscode.commands.registerCommand('rusty365.newDocument', () => createDocument(web).catch(showError)),
+    vscode.window.registerCustomEditorProvider('rustyOffice.document', new Editors(server), options),
+    vscode.window.registerCustomEditorProvider('rustyOffice.source', new Editors(server), options),
+    vscode.commands.registerCommand('rustyOffice.newDocument', () => createDocument(web).catch(showError)),
+    // The Activity Bar view has no rows, so VS Code shows its welcome buttons.
+    vscode.window.registerTreeDataProvider('rustyOffice.start', { getChildren: () => [], getTreeItem: (item) => item }),
   )
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@rhwp/core",
-  "version": "0.9.1-ieum.57",
+  "version": "0.9.1-ieum.59",
   "description": "rhwp v0.9.1 HWP/HWPX engine (WebAssembly) rebuilt with the patches in ./patches",
   "private": true,
   "type": "module",
@@ -95,9 +95,11 @@
       "0093-edited-ladder-keeps-omitted-gaps.patch",
       "0094-legacy-hwp5-des-encrypt-version-0.patch",
       "0095-hangul-width-of-the-drawn-face.patch",
-      "0096-cell-picture-and-its-pushed-line.patch"
+      "0096-cell-picture-and-its-pushed-line.patch",
+      "0097-edited-page-starts-flow-on.patch",
+      "0098-header-footer-object-flow.patch"
     ],
     "wasmPack": "0.15.0",
-    "wasmSha256": "7a870fd17fe44fd3ffc4bf65ed12dd602564c7d9037d6436680a63b1f60a8776"
+    "wasmSha256": "f4c3d84066da1536e45a8ee9659bc7ce58c9dece86d2412521b87917df648c4c"
   }
 }

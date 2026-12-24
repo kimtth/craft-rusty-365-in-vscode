@@ -1,4 +1,5 @@
-// Edits the copied Craft apps so they take this computer's fonts from the page. vendor.ps1 runs it after each copy.
+// Edits the copied Craft apps so they take this computer's fonts from the page, and so that Word leaves out
+// the upstream community button. vendor.ps1 runs it after each copy.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,7 +23,7 @@ function edit(file, pairs) {
 }
 
 /** Reads `window.pageFonts`, a list of `{ name, bytes, scripts }`, and empties it. */
-const READER = `/// Fonts of this computer that the page read for the document (\`web/fonts.js\` in Rusty 365).
+const READER = `/// Fonts of this computer that the page read for the document (\`web/fonts.js\` in Rusty Office).
 /// The last part names the scripts that every text may fall back to the font for.
 fn page_fonts() -> Vec<(String, Vec<u8>, String)> {
     use web_sys::wasm_bindgen::{JsCast as _, JsValue};
@@ -102,6 +103,9 @@ edit('gridcraft/crates/ui-egui/src/theme/font_fallback.rs', [
         .collect()
 }`],
 ])
+
+// Word's title bar otherwise invites Rusty Office users to the upstream project's chat server.
+edit('wordcraft/crates/ui-egui/src/prefs.rs', [['            show_discord: true,\n', '            show_discord: false,\n']])
 
 // PDF looks for Windows font files when a document does not carry its own.
 edit('pdfcraft/apps/pdfcraft-web/Cargo.toml', [['pdfcraft-ui-egui = { workspace = true', 'pdfcraft-render = { workspace = true }\npdfcraft-ui-egui = { workspace = true']])

@@ -1,8 +1,9 @@
-# <img src="hub/web/icons/rusty-365.svg" width="40" alt=""> Rusty 365
+# <img src="hub/web/icons/rusty-office.svg" width="40" alt=""> Rusty Office
 
-Built with Rust. Edit documents and chat in Microsoft Teams, all in one window. Rusty 365 is available as both a native Windows app and a VS Code extension without Teams Integration.
+Built with Rust. Edit documents and chat in Microsoft Teams, all in one window.
+Rusty Office is available as both a native Windows app and a VS Code extension. The VS Code extension does not include Teams integration.
 
-Rusty 365 is a wrapper around the ArtCraft document editors ([WordCraft](https://github.com/storytold/wordcraft), [GridCraft](https://github.com/storytold/gridcraft), [DeckCraft](https://github.com/storytold/deckcraft), and [PdfCraft](https://github.com/storytold/pdfcraft)), [rhwp](https://github.com/edwardkim/rhwp), and components from [rusty-teams](https://github.com/danieldaeschle/rusty-teams) and [IeumOffice](https://github.com/pblsketch/ieumoffice).
+Rusty Office is a wrapper around the ArtCraft document editors ([WordCraft](https://github.com/storytold/wordcraft), [GridCraft](https://github.com/storytold/gridcraft), [DeckCraft](https://github.com/storytold/deckcraft), and [PdfCraft](https://github.com/storytold/pdfcraft)), [rhwp](https://github.com/edwardkim/rhwp), and components from [rusty-teams](https://github.com/danieldaeschle/rusty-teams) and [IeumOffice](https://github.com/pblsketch/ieumoffice).
 
 > **Early version.** Build the Windows app or the VS Code extension from source. 
 
@@ -12,12 +13,12 @@ All videos use sample data and are sped up.
 <tr>
 <td width="50%">
 
-https://github.com/user-attachments/assets/ee0bbe07-ae0e-456a-b622-592428765d20
+https://github.com/user-attachments/assets/331223a0-0d3f-46ab-9fae-a64ab9490d39
 
 </td>
 <td width="50%">
 
-https://github.com/user-attachments/assets/0f53c22b-3511-4e59-8363-c753d2adaa3b
+https://github.com/user-attachments/assets/6b4c7965-137c-4686-8e22-f45b7caac587
 
 </td>
 </tr>
@@ -31,7 +32,7 @@ https://github.com/user-attachments/assets/0f53c22b-3511-4e59-8363-c753d2adaa3b
 
 Both apps show the same web page. The page puts each file in the editor for its format. Most editors are Rust code compiled to WebAssembly, which is a fast program format for browsers.
 
-<img src="docs/architecture.webp" width="800" alt="The Windows app and the VS Code extension show one web page. The page opens each file in an editor: Craft engines, hub/crates/editors, rhwp or draw.io. Only the Windows app starts rusty-365-teams, which talks to Teams.">
+<img src="docs/architecture.webp" width="800" alt="The Windows app and the VS Code extension show one web page. The page opens each file in an editor: Craft engines, hub/crates/editors, rhwp or draw.io. Only the Windows app starts rusty-office-teams, which talks to Teams.">
 
 Documents stay on your computer. Text uses the fonts installed in Windows, and Noto Sans CJK when one is missing.
 
@@ -105,15 +106,15 @@ cargo build               # the app and the Teams program
 **Windows app**, with sample Teams data:
 
 ```powershell
-$env:RUSTY_365_WEB = "$pwd\dist\web"
-.\target\debug\rusty-365.exe --demo
+$env:RUSTY_OFFICE_WEB = "$pwd\dist\web"
+.\target\debug\rusty-office.exe --demo
 ```
 
 Leave out `--demo` to sign in to your own Teams account. The first sync can take a few minutes; chats appear while it runs.
 
 If your account belongs to more than one organization, an organization button appears above the chat list. Each organization keeps its own local copy, and the calendar is always your own organization's.
 
-**VS Code extension**, for documents only:
+**VS Code extension**, for documents only. Its icon in the Activity Bar has buttons to make or open a file:
 
 ```powershell
 New-Item -ItemType Junction vscode\web -Target "$pwd\dist\web"
@@ -123,10 +124,22 @@ code --extensionDevelopmentPath="$pwd\vscode"
 To install it instead, pack it into one file. VS Code reads this file as an extension. Both commands stop if a packed file still contains this computer's folder names:
 
 ```powershell
-npm run build:release     # makes dist\rusty365-win-x64.zip, the Windows app
-npm run package:vsix      # makes dist\rusty-365-win32-x64.vsix
-code --install-extension dist\rusty-365-win32-x64.vsix
+npm run build:release     # makes dist\rusty-office-win-x64.zip, the Windows app
+npm run package:vsix      # makes dist\rusty-office-win32-x64.vsix
+code --install-extension dist\rusty-office-win32-x64.vsix
 ```
+
+## Updates
+
+This lists the projects in `NOTICE.md` that have something newer, with a link to the changes. It changes nothing. Run it in `hub`:
+
+```powershell
+npm run check:updates
+```
+
+`used` and `newest` are what you have and the latest there is. `version` and `release` show the same for the version numbers of the Craft apps and Rusty Teams. A project can show "update" with the same number, because it changed since that release. A release can also be older than what you use, even with a higher number, so check its date before you upgrade.
+
+"update" for Noto, rhwp or draw.io does not always mean you should upgrade. IeumOffice sets the rhwp and draw.io versions, so those arrive with a newer IeumOffice.
 
 ## Folders
 
@@ -135,8 +148,8 @@ code --install-extension dist\rusty-365-win32-x64.vsix
 | `hub/web` | The window, the editor page and the Teams page |
 | `hub/crates` | The Windows app, our own editors and the Teams program |
 | `hub/vscode` | The VS Code extension |
-| `hub/vendor` | Copies of the projects that Rusty 365 builds on |
-| `hub/scripts` | Build scripts |
+| `hub/vendor` | Copies of the projects that Rusty Office builds on |
+| `hub/scripts` | Build and update-check scripts |
 
 ## Limits
 
@@ -148,4 +161,4 @@ code --install-extension dist\rusty-365-win32-x64.vsix
 
 ## Licence
 
-[NOTICE.md](NOTICE.md) lists the projects Rusty 365 builds on. Rusty 365 is not affiliated with Microsoft.
+[NOTICE.md](NOTICE.md) lists the projects Rusty Office builds on. Rusty Office is not affiliated with Microsoft.

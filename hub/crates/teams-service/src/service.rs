@@ -199,6 +199,8 @@ fn new_event(params: &Value) -> Result<NewEvent> {
         },
         details: params["details"].as_str().unwrap_or_default().to_owned(),
         show_as: ShowAs::Busy,
+        rooms: Vec::new(),
+        location: None,
     })
 }
 
@@ -220,7 +222,7 @@ impl Service {
 
     #[cfg(windows)]
     pub fn live(outbox: Outbox) -> Result<Self> {
-        let folder = directories::ProjectDirs::from("", "", "Rusty 365").context("no app data folder")?.data_local_dir().join("teams");
+        let folder = directories::ProjectDirs::from("", "", "Rusty Office").context("no app data folder")?.data_local_dir().join("teams");
         std::fs::create_dir_all(&folder)?;
         let orgs = Orgs::load(&folder);
         let store = Arc::new(Store::open(&folder.join(orgs.database()))?);
@@ -231,7 +233,7 @@ impl Service {
 
     #[cfg(not(windows))]
     pub fn live(_: Outbox) -> Result<Self> {
-        bail!("Rusty 365 signs in to Teams on Windows only")
+        bail!("Rusty Office signs in to Teams on Windows only")
     }
 
     fn new(store: Arc<Store>, outbox: Outbox, demo: Option<Demo>, connection: Connection, orgs: Orgs, folder: PathBuf) -> Self {

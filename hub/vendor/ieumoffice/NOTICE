@@ -106,6 +106,48 @@ is distributed under the MIT License:
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 
+Handwriting engine
+
+packages/ink-engine compiles into its WebAssembly build the crate
+ink-stroke-modeler-rs 0.1.0 (https://github.com/flxzt/ink-stroke-modeler-rs),
+Copyright (c) 2025 The ink-stroke-modeler-rs Authors, an unofficial Rust
+rewrite of Google's ink-stroke-modeler
+(https://github.com/google/ink-stroke-modeler, Apache License 2.0). It is used
+unchanged and is licensed under either the Apache License, Version 2.0 or the
+MIT License; this project takes it under the MIT License below.
+
+packages/ink-engine/rust/src/shape.rs is ported from
+crates/paint/src/shape_recognition.rs of PaperCraft
+(https://github.com/Alyx-Labs/PaperCraft), simplify_indices in
+packages/ink-engine/rust/src/simplify.rs is ported from rdp_indices in
+crates/geom/src/lib.rs of the same project, and the partial eraser in
+packages/ink-engine/rust/src/erase.rs and distance_to_segment in
+packages/ink-engine/rust/src/geom.rs follow crates/paint/src/eraser.rs and
+crates/geom/src/lib.rs of the same project. PaperCraft is Copyright (c) 2026
+Alyx Labs and the PaperCraft contributors and is licensed under either the MIT
+License or the Apache License, Version 2.0; this project takes it under the MIT
+License below. The PaperCraft names and brand assets are not used.
+
+Both are distributed under the MIT License:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
 IeumOffice brand artwork
 
 The IeumOffice app icon, logo lockup and AI button mark are original
@@ -298,6 +340,35 @@ it. None of the four has a Reserved Font Name.
 - Gowun Batang Bold 2.000, https://github.com/yangheeryu/Gowun-Batang
 - Gaegu Bold 1.00, https://github.com/google/fonts/tree/main/ofl/gaegu
 
+Video editor sounds
+
+apps/video/sounds holds the video editor's sound effects, and the editor
+fetches its music the first time it is used. Every recording is dedicated to
+the public domain under CC0 1.0 by its author; no credit is required, and the
+authors are named here as thanks. The remaining effects are made by
+tools/video-sounds/synth.mjs. apps/video/sounds/sounds.json records each
+sound's page and the SHA-256 of the file it was made from.
+
+Sound effects:
+- DenisChardonnet (bigsoundbank.com): cheer
+- Joseph SARDIN (bigsoundbank.com): whoosh, swish, impact, ding, tick, applause, camera, typing, page-turn, knock, coins, rain
+- Kinoton (freesound.org): laugh
+- SamuelGremaud (freesound.org): slide-down
+- SimonLacelle (bigsoundbank.com): rimshot
+- kirbydx (freesound.org): sad-trombone
+
+Music:
+- "City Sunshine" by Kevin MacLeod, https://freepd.com/upbeat.php
+- "Happy Whistling Ukulele" by Rafael Krux, https://freepd.com/upbeat.php
+- "Be Chillin" by Alexander Nakarada, https://freepd.com/upbeat.php
+- "A cup of tea" by Snabisch, https://opengameart.org/content/lofi-compilation
+- "Lovely Piano Song" by Rafael Krux, https://freepd.com/romantic.php
+- "Inspiration" by Rafael Krux, https://freepd.com/upbeat.php
+- "Stereotype News" by Rafael Krux, https://freepd.com/upbeat.php
+- "Funky Energy Loop" by Kevin MacLeod, https://freepd.com/scoring.php
+- "Busybody" by Bryan Teoh, https://freepd.com/comedy.php
+- "Emotional Blockbuster 2" by Rafael Krux, https://freepd.com/epic.php
+
 Built-in skills
 
 apps/shell/resources/builtin-skills holds the skills shipped with the app. It
@@ -357,6 +428,18 @@ written for IeumOffice and are under this project's license.
   for IeumOffice ("이음오피스에서") right after the front matter of SKILL.md
   with metadata.ieum-editors added to it, and ieumoffice-basic.md, the
   guide the basic AI window reads in place of SKILL.md.
+- drawio-design: https://github.com/MitchStares/drawio-design, path
+  skills/drawio-design (SKILL.md, assets/, references/, scripts/,
+  examples/src/), read at commit 980162d60d5d87c0b67308e0fabfcd3ff7f24b1e.
+  MIT License, Copyright (c) 2026 Mitchell Stares (drawio-design) and
+  Copyright (c) 2025 Cathryn Lavery (diagram-design); the full texts are
+  drawio-design/LICENSE and drawio-design/LICENSE.original. The pre-rendered
+  examples/*.drawio files are omitted to keep the installer small; all Python
+  generator scripts in examples/src/ are included. Modified: added
+  metadata.ieum-editors ("diagram") and quoted the description in the front
+  matter of SKILL.md, added an "In IeumOffice" section right after the front
+  matter of SKILL.md, and added ieumoffice-basic.md, the guide the diagram
+  editor's basic AI window reads in place of SKILL.md.
 
 Bundled Python runtime
 
@@ -472,6 +555,16 @@ open-source software under the Apache License 2.0, and their use is governed by
 the Google APIs Terms of Service and Google ML Kit Terms & Privacy
 (https://developers.google.com/ml-kit/terms). They are not included in the
 desktop or iOS builds.
+
+AndroidX CameraX (IeumOffice Mobile for Android)
+
+The Android build of IeumOffice Mobile includes AndroidX CameraX
+(`androidx.camera:camera-core:1.4.2`, `androidx.camera:camera-camera2:1.4.2`,
+`androidx.camera:camera-lifecycle:1.4.2`, and
+`androidx.camera:camera-view:1.4.2`), licensed under the Apache License,
+Version 2.0 (Copyright The Android Open Source Project). It is used for the
+Book mode camera screen of Document Scan. It is not included in the desktop or
+iOS builds.
 
 Trademarks
 

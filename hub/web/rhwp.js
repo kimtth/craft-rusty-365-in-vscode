@@ -41,7 +41,7 @@ export async function openStudio({ t, stage, file, save, dirty, fail }) {
   editor.onDocumentChanged(() => dirty(true))
   // The studio's own Save would download a copy; Ctrl+S has to save the opened file.
   const frame = stage.querySelector('iframe')
-  frame.contentWindow.addEventListener('rusty-365:changed', () => dirty(true))
+  frame.contentWindow.addEventListener('rusty-office:changed', () => dirty(true))
   frame.contentWindow.addEventListener(
     'keydown',
     (event) => {

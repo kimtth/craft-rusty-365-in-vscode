@@ -2,7 +2,7 @@
   {
     "name": "wordcraft",
     "url": "https://github.com/storytold/wordcraft",
-    "commit": "aaae1ea34204983591c73310201832b0d2e06d65"
+    "commit": "e059dd7ec2d5477a367195d7789ad085a39a8368"
   },
   {
     "name": "gridcraft",
@@ -22,11 +22,11 @@
   {
     "name": "rusty-teams",
     "url": "https://github.com/danieldaeschle/rusty-teams",
-    "commit": "07ec605a1f8b2dd944e02ae2c173fbc45f84ed13"
+    "commit": "ce8c7e897dfea9b9b1c6b3e8fb5dd9d44e1d3d6b"
   },
   {
     "name": "ieumoffice",
     "url": "https://github.com/pblsketch/ieumoffice",
-    "commit": "1cbcb0ccbd34155bdd411cf72b65fa3ba3f346a0"
+    "commit": "cebd02dbd6537411fad659183639d327653acb0d"
   }
 ]

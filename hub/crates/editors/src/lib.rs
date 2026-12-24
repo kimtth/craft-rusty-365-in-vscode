@@ -1,4 +1,4 @@
-//! The Rusty 365 editors for formats the Craft engines do not cover. They draw documents only: the
+//! The Rusty Office editors for formats the Craft engines do not cover. They draw documents only: the
 //! page around them has the tools, sends their commands and shows their state.
 
 use std::cell::Cell;

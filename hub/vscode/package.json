@@ -1,11 +1,13 @@
 {
-  "name": "rusty-365",
-  "displayName": "Rusty 365",
+  "name": "rusty-office",
+  "displayName": "Rusty Office",
   "description": "%description%",
   "version": "0.1.0",
-  "publisher": "rusty-365",
+  "publisher": "rusty-office",
   "private": true,
+  "preview": true,
   "license": "SEE LICENSE IN NOTICE.md",
+  "repository": { "type": "git", "url": "https://github.com/kimtth/craft-rusty-office-app-vscode" },
   "engines": { "vscode": "^1.95.0" },
   "categories": ["Visualization", "Other"],
   "icon": "icon.png",
@@ -17,13 +19,20 @@
     "virtualWorkspaces": true
   },
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [{ "id": "rustyOffice", "title": "Rusty Office", "icon": "activity.svg" }]
+    },
+    "views": {
+      "rustyOffice": [{ "id": "rustyOffice.start", "name": "%view.start%" }]
+    },
+    "viewsWelcome": [{ "view": "rustyOffice.start", "contents": "%view.start.contents%" }],
     "commands": [
-      { "command": "rusty365.newDocument", "title": "%command.newDocument%", "category": "Rusty 365" }
+      { "command": "rustyOffice.newDocument", "title": "%command.newDocument%", "category": "Rusty Office" }
     ],
     "customEditors": [
       {
-        "viewType": "rusty365.document",
-        "displayName": "Rusty 365",
+        "viewType": "rustyOffice.document",
+        "displayName": "Rusty Office",
         "selector": [
           { "filenamePattern": "*.{docx,docm,dotx,doc,odt,rtf}" },
           { "filenamePattern": "*.{xlsx,xlsm,xltx,xls,ods}" },
@@ -33,7 +42,7 @@
         "priority": "default"
       },
       {
-        "viewType": "rusty365.source",
+        "viewType": "rustyOffice.source",
         "displayName": "%editor.source%",
         "selector": [{ "filenamePattern": "*.{md,markdown,html,htm,csv}" }],
         "priority": "option"

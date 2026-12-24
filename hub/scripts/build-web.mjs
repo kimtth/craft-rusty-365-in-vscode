@@ -1,5 +1,5 @@
 /**
- * Builds the web part of Rusty 365 into dist/web. The desktop app and the VS Code extension both
+ * Builds the web part of Rusty Office into dist/web. The desktop app and the VS Code extension both
  * serve that folder.
  *
  *   node scripts/build-web.mjs                 every part
@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { licences } from './licences.mjs'
 import { remap } from './private-paths.mjs'
 
 const HUB = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -143,13 +144,13 @@ async function rhwp() {
   }
   // The studio's own change event leaves out what the user types, so its unsaved mark reports instead.
   const changes = {
-    name: 'rusty-365-changes',
+    name: 'rusty-office-changes',
     enforce: 'pre',
     transform(code, id) {
       if (!/core[\\/]document-dirty-state\.ts$/.test(id)) return null
       const mark = 'markDirty(reason?: string): void {'
       if (!code.includes(mark)) throw new Error('rhwp changed: review the change event')
-      return code.replace(mark, `${mark} window.dispatchEvent(new Event('rusty-365:changed'));`)
+      return code.replace(mark, `${mark} window.dispatchEvent(new Event('rusty-office:changed'));`)
     },
   }
   const { build } = await import('vite')
@@ -193,7 +194,7 @@ async function rhwp() {
  * shape and stop with an error. This keeps that part from starting. The AI menus stay off.
  */
 const DRAWIO_START = `
-// Rusty 365
+// Rusty Office
 {
   let routing
   Object.defineProperty(window, 'LibavoidRouting', {
@@ -255,6 +256,7 @@ const PARTS = {
   pdfcraft: () => app('pdfcraft', join(VENDOR, 'pdfcraft'), 'pdfcraft-web'),
   rhwp,
   drawio,
+  licences: () => licences(HUB, OUT),
 }
 
 const wanted = process.argv.slice(2)

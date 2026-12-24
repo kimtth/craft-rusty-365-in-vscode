@@ -160,7 +160,7 @@ function layout() {
   $('#split').disabled = tabs.length < 2
   $('#split').classList.toggle('on', two)
   $('#dock').classList.toggle('on', dockShown)
-  document.title = document_ && current ? `${current.title} - Rusty 365` : 'Rusty 365'
+  document.title = document_ && current ? `${current.title} - Rusty Office` : 'Rusty Office'
   drawRail()
   store('dock', docked)
   store('tabs', { paths: tabs.map((tab) => tab.path), current: document_ ? current?.path : null, beside: beside?.path })

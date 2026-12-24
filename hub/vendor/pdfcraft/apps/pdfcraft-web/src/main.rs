@@ -8,7 +8,7 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
 
-/// Fonts of this computer that the page read for the document (`web/fonts.js` in Rusty 365).
+/// Fonts of this computer that the page read for the document (`web/fonts.js` in Rusty Office).
 /// The last part names the scripts that every text may fall back to the font for.
 #[cfg(target_arch = "wasm32")]
 fn page_fonts() -> Vec<(String, Vec<u8>, String)> {

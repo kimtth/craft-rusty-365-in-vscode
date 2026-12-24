@@ -64,7 +64,7 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
-/// Files that Office or a PDF reader opens when Rusty 365 cannot.
+/// Files that Office or a PDF reader opens when Rusty Office cannot.
 const OFFICE: [&str; 13] = ["docx", "dotx", "doc", "odt", "rtf", "xlsx", "xltx", "xls", "ods", "pptx", "potx", "ppsx", "pdf"];
 
 fn decode(text: &str) -> String {
@@ -302,7 +302,7 @@ impl Api {
                     .unwrap_or_default();
                 chosen(
                     rfd::FileDialog::new()
-                        .add_filter("Rusty 365", &extensions)
+                        .add_filter("Rusty Office", &extensions)
                         .pick_file(),
                 )
             }
@@ -354,7 +354,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("rusty-365-{name}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("rusty-office-{name}-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         folder
     }
