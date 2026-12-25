@@ -5,7 +5,7 @@ Rusty Office is available as both a native Windows app and a VS Code extension. 
 
 Rusty Office is a wrapper around the ArtCraft document editors ([WordCraft](https://github.com/storytold/wordcraft), [GridCraft](https://github.com/storytold/gridcraft), [DeckCraft](https://github.com/storytold/deckcraft), and [PdfCraft](https://github.com/storytold/pdfcraft)), [rhwp](https://github.com/edwardkim/rhwp), and components from [rusty-teams](https://github.com/danieldaeschle/rusty-teams) and [IeumOffice](https://github.com/pblsketch/ieumoffice).
 
-> **Early version.** Build the Windows app or the VS Code extension from source. 
+> **Early version.** [Install the VS Code extension from the Marketplace](https://marketplace.visualstudio.com/items?itemName=rusty-office.rusty-office), or build the Windows app from source.
 
 All videos use sample data and are sped up.
 
